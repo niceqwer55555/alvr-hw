@@ -182,17 +182,21 @@ jobs:
         run: |
           set -e
           TAG="${GITHUB_REF_NAME}"
-          ARCHIVE="alvr-hw-${TAG}-source.tar.gz"
-          # 排除 .git（含子模块的 gitdir 指针）、target 构建产物、下载的 artifacts，
-          # 保留 openvr 子模块源码，便于解压后直接离线编译。
+          NAME="alvr-hw-${TAG}-source.tar.gz"
+          # 关键：压缩包写到工作目录之外（RUNNER_TEMP），否则 tar 遍历 "." 时
+          # 会因归档文件自身增长而报 "file changed as we read it" 并失败。
+          ARCHIVE="${RUNNER_TEMP:-/tmp}/${NAME}"
+          # 排除 .git、target 构建产物、下载的 artifacts，保留 openvr 子模块源码。
           tar -czf "$ARCHIVE" \
             --exclude='*/.git' \
             --exclude='./target' \
             --exclude='./artifacts' \
-            --exclude="$ARCHIVE" \
             .
           sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
-          ls -lh "$ARCHIVE"*
+          # 移回工作目录，供下一步 upload 使用（此时 tar 已完成，不会再触发告警）。
+          mv "$ARCHIVE" "$NAME"
+          mv "${ARCHIVE}.sha256" "${NAME}.sha256"
+          ls -lh "$NAME"*
 
       - name: 上传到 Release
         env:
