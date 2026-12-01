@@ -83,6 +83,27 @@ pub struct Dashboard {
 
 impl Dashboard {
     pub fn new(creation_context: &eframe::CreationContext<'_>, data_sources: DataSources) -> Self {
+        // 注册中文字体作为 fallback：egui 默认字体不含 CJK 字形，中文会显示成方块。
+        // 字体子集覆盖 GB2312 常用字与界面词条，嵌入二进制以便离线/跨平台使用。
+        {
+            use egui::{FontDefinitions, FontFamily, FontData};
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert(
+                "alvr-hw-cjk".to_owned(),
+                FontData::from_static(include_bytes!("../../resources/NotoSansSC-subset.otf")).into(),
+            );
+            // 置于 family 首位：该字体同时含 ASCII 与中文，所有文字统一由它渲染，
+            // 确保中文不会出现方块（egui 默认字体只有 ProggyVector，不含 CJK 字形）。
+            for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .insert(0, "alvr-hw-cjk".to_owned());
+            }
+            creation_context.egui_ctx.set_fonts(fonts);
+        }
+
         alvr_gui_common::theme::set_theme(&creation_context.egui_ctx);
 
         data_sources.request(ServerRequest::GetSession);
