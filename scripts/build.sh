@@ -2,12 +2,14 @@
 # alvr-hw 一键编译脚本
 #
 # 用法：
-#   ./scripts/build.sh              # 编译 Dashboard（联网模式，首次需拉取依赖）
+#   ./scripts/build.sh              # 编译 Dashboard + 离线工具（联网模式，首次需拉取依赖）
 #   ./scripts/build.sh --offline    # 离线编译（使用本地已缓存的依赖，不访问网络）
 #   ./scripts/build.sh --release    # 编译 release 版本
 #   ./scripts/build.sh --test       # 运行游戏库单元测试
 #   ./scripts/build.sh --all        # 编译并运行测试
 #   ./scripts/build.sh --check-deps # 仅检查系统依赖并退出
+#
+# 产物：target/[release/]alvr_dashboard 与 target/[release/]alvr-steam-tool（离线游戏库工具）
 #
 # 离线编译前提：此前已成功联网编译过一次（依赖已缓存到 ~/.cargo），
 # 且 openvr 子模块已初始化。首次使用请先联网运行一次本脚本。
@@ -127,18 +129,18 @@ main() {
   local -a cargo_flags=()
   $RELEASE && cargo_flags+=(--release)
 
-  info "编译 alvr_dashboard..."
-  cargo check -p alvr_dashboard "${cargo_flags[@]}"
+  info "编译 alvr_dashboard 与 alvr-steam-tool..."
+  cargo check -p alvr_dashboard --bins "${cargo_flags[@]}"
 
   if $RELEASE; then
     info "构建 release 二进制..."
-    cargo build -p alvr_dashboard --release
-    info "产物: target/release/alvr_dashboard"
+    cargo build -p alvr_dashboard --bins --release
+    info "产物: target/release/alvr_dashboard 与 target/release/alvr-steam-tool"
   fi
 
   if $TEST; then
     info "运行游戏库单元测试..."
-    cargo test -p alvr_dashboard --bin alvr_dashboard game_library
+    cargo test -p alvr_dashboard --bin alvr-steam-tool game_library
   fi
 
   info "全部完成 ✓"

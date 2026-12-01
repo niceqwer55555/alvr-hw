@@ -8,7 +8,10 @@
 //! - 读取现有 shortcuts.vdf（保留用户已有的非 Steam 游戏），移除由本功能管理的
 //!   旧条目，写入当前游戏列表；
 //! - 为每个游戏计算与 Steam 一致的 appid（CRC32），并可选地把自定义封面/图标
-//!   复制到 Steam 的 grid 目录，使游戏在 SteamVR/Steam 库中显示自定义 artwork。
+//!   复制到 Steam 的 grid 目录，使游戏在 SteamVR/Steam 库中显示自定义 artwork.
+
+// 该模块同时被 Dashboard GUI 与离线 CLI 二进制复用，各自只用到部分方法。
+#![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -107,11 +110,9 @@ impl GameLibrary {
     }
 
     /// 设置自定义 Steam 路径（留空则恢复自动检测）。
+    /// 离线场景允许指定尚不存在的路径：同步时会自动创建 userdata/<id>/config 目录结构。
     pub fn set_steam_path(&mut self, path: &str) -> Result<(), String> {
         self.steam_path = path.trim().to_owned();
-        if !self.steam_path.is_empty() && !Path::new(&self.steam_path).exists() {
-            return Err(format!("路径不存在：{}", self.steam_path));
-        }
         self.persist()
     }
 
@@ -156,6 +157,43 @@ impl GameLibrary {
             cover: cover.trim().to_owned(),
         });
         self.persist()
+    }
+
+    /// 离线添加游戏：不要求可执行文件已存在（适用于预配置或游戏安装在另一台机器）。
+    /// 返回新游戏的 id；添加后需调用 sync_to_steam() 才会写入 SteamVR。
+    pub fn add_game_offline(
+        &mut self,
+        name: &str,
+        exe: &str,
+        args: &str,
+        icon: &str,
+        cover: &str,
+    ) -> Result<String, String> {
+        let name = name.trim();
+        let exe = exe.trim();
+        if name.is_empty() {
+            return Err("游戏名称不能为空".into());
+        }
+        if exe.is_empty() {
+            return Err("可执行文件路径不能为空".into());
+        }
+        let path = PathBuf::from(exe);
+        let start_dir = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let id = format!("game_{}", now_millis());
+        self.games.push(Game {
+            id: id.clone(),
+            name: name.to_owned(),
+            exe: path.to_string_lossy().into_owned(),
+            args: args.trim().to_owned(),
+            start_dir,
+            icon: icon.trim().to_owned(),
+            cover: cover.trim().to_owned(),
+        });
+        self.persist()?;
+        Ok(id)
     }
 
     /// 编辑一个已存在的游戏（保留其 id）。
@@ -277,7 +315,12 @@ impl GameLibrary {
         }
         // 指向 userdata 目录 -> 遍历其下所有用户。
         if path.file_name() == Some(OsStr::new("userdata")) {
-            return userdata_config_dirs(&path);
+            let dirs = userdata_config_dirs(&path);
+            if dirs.is_empty() {
+                // 离线兜底：Steam 尚无用户登录数据，创建默认用户目录。
+                return vec![path.join("0").join("config")];
+            }
+            return dirs;
         }
         // 指向 Steam 根目录（含 userdata 子目录）。
         let userdata = path.join("userdata");
@@ -286,6 +329,11 @@ impl GameLibrary {
             if !dirs.is_empty() {
                 return dirs;
             }
+        }
+        // 离线兜底：Steam 已指定但尚无用户数据（Steam 未登录过 / 目录为空）。
+        // 创建默认的 userdata/0/config 结构，使 SteamVR 首次启动即可读取快捷方式。
+        if path.file_name() != Some(OsStr::new("config")) {
+            return vec![userdata.join("0").join("config")];
         }
         // 兜底：把用户指定的路径当作 config 目录使用。
         vec![path]
@@ -697,5 +745,43 @@ mod tests {
         let parsed: LibraryData = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.steam_path, "/home/user/.steam/steam");
         assert_eq!(parsed.games.len(), 1);
+    }
+
+    #[test]
+    fn offline_sync_creates_steam_dirs_and_shortcuts() {
+        // 离线场景：Steam 根目录尚不存在，add_game_offline 不校验 exe 是否存在。
+        let temp = std::env::temp_dir().join(format!(
+            "alvr_offline_test_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let app_config = temp.join("app_config");
+        let steam_root = temp.join("nonexistent_steam");
+
+        let mut lib = GameLibrary::load(&app_config);
+        lib.set_steam_path(steam_root.to_str().unwrap()).unwrap();
+        lib.add_game_offline(
+            "离线游戏",
+            "D:/some/path/game.exe", // 该路径不需要真实存在
+            "",
+            "",
+            "",
+        )
+        .unwrap();
+
+        assert_eq!(lib.games().len(), 1);
+        let synced = lib.sync_to_steam().unwrap();
+        assert_eq!(synced, 1);
+
+        // 自动创建的默认用户 config 目录与 shortcuts.vdf 应存在。
+        let shortcuts_path = steam_root.join("userdata/0/config/shortcuts.vdf");
+        assert!(shortcuts_path.is_file(), "shortcuts.vdf 应被自动创建");
+        let bytes = fs::read(&shortcuts_path).unwrap();
+        let parsed = parse_shortcuts(&bytes).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].app_name, "离线游戏");
+        assert!(parsed[0].is_managed());
+
+        let _ = fs::remove_dir_all(&temp);
     }
 }

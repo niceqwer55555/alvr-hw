@@ -1,9 +1,11 @@
 name: Build alvr-hw
 
-# 在 push 与 PR 到 main 分支时自动编译验证。
+# push/PR 到 main、推送 v* tag、手动触发时编译服务端与客户端并上传产物。
+# 推送 v* 标签时会自动把产物发布到对应 GitHub Release。
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch: # 允许在 Actions 页面手动触发
@@ -13,12 +15,12 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  build-dashboard:
-    name: 编译 Dashboard (Ubuntu)
+  # ── 校验：Dashboard + 离线工具编译与游戏库单元测试 ────────────────────────
+  verify-dashboard:
+    name: 校验 Dashboard / 离线工具 (Ubuntu)
     runs-on: ubuntu-24.04
     steps:
-      - name: 检出代码（含子模块）
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
@@ -31,24 +33,148 @@ jobs:
             libasound2-dev libxrandr-dev libunwind-dev libgtk-3-dev \
             libpipewire-0.3-dev libspa-0.2-dev
 
-      - name: 安装 Rust 工具链
-        run: rustup show active-toolchain || true
-
       - name: 缓存 Cargo 依赖
         uses: Swatinem/rust-cache@v2
 
-      - name: 编译检查 Dashboard
-        run: cargo check -p alvr_dashboard
+      - name: 编译检查 Dashboard 与离线工具
+        run: cargo check -p alvr_dashboard --bins
 
       - name: 运行游戏库单元测试
-        run: cargo test -p alvr_dashboard --bin alvr_dashboard game_library
+        run: cargo test -p alvr_dashboard --bin alvr-steam-tool game_library
 
-      - name: 编译 Dashboard 发布版本
-        run: cargo build -p alvr_dashboard --release
-
-      - name: 上传构建产物
-        uses: actions/upload-artifact@v4
+  # ── 服务端：Windows streamer ──────────────────────────────────────────────
+  build-server-windows:
+    name: 服务端 (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
         with:
-          name: alvr-dashboard-linux
-          path: target/release/alvr_dashboard
-          if-no-files-found: warn
+          submodules: true
+
+      - uses: crazy-max/ghaction-chocolatey@v4
+        with:
+          args: install zip unzip pkgconfiglite
+
+      - name: 准备依赖
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo xtask prepare-deps --platform windows
+
+      - name: 编译并打包服务端
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          mkdir artifacts
+          cargo xtask build-streamer --platform windows --ci
+          powershell -Command "Compress-Archive -Path .\build\alvr_streamer_windows\* -DestinationPath .\artifacts\alvr_streamer_windows.zip -Force"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-windows
+          path: ./artifacts/*
+
+  # ── 服务端：Linux streamer ────────────────────────────────────────────────
+  build-server-linux:
+    name: 服务端 (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake nasm \
+            libva-dev libdrm-dev libvulkan-dev libx264-dev \
+            libasound2-dev libxrandr-dev libunwind-dev libgtk-3-dev \
+            libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: 准备依赖
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo xtask prepare-deps --platform linux
+
+      - name: 编译并打包服务端
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          set -e
+          mkdir -p artifacts
+          cargo xtask build-streamer --platform linux --ci
+          tar -cJf artifacts/alvr_streamer_linux.tar.xz ./build/alvr_streamer*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-linux
+          path: ./artifacts/*
+
+  # ── 客户端：Android OpenXR APK ────────────────────────────────────────────
+  build-client-android:
+    name: 客户端 (Android)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-32'
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26b
+
+      - name: 准备依赖
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo xtask prepare-deps --platform android
+
+      - name: 编译客户端 APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        working-directory: ./alvr/client_openxr
+        run: cargo xtask build-client
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-android
+          path: ./build/alvr_client_android/alvr_client_android.apk
+
+  # ── 发布：推送 v* tag 时，把全部产物上传到对应 Release ────────────────────
+  release:
+    name: 上传产物到 Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-dashboard, build-server-windows, build-server-linux, build-client-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: 打包各平台产物
+        run: |
+          set -e
+          cd artifacts
+          for d in */; do
+            (cd "$d" && zip -qr "../${d%/}.zip" .)
+          done
+          ls -lh ./*.zip
+
+      - name: 上传到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" artifacts/*.zip --clobber

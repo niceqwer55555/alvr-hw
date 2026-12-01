@@ -4,6 +4,29 @@
 
 - **中文支持**：Dashboard 界面与设置项支持简体中文，可在侧边栏切换语言（自动保存）。
 - **游戏库功能**：在 Dashboard 的「🎮 游戏库」页添加/编辑游戏并同步到 SteamVR，打开 SteamVR 后即可在库中看到；支持自定义 Steam 路径、启动参数、自定义图标与封面，并保留已有的非 Steam 游戏。
+- **离线游戏库工具**：独立的 `alvr-steam-tool` 命令行工具，无需启动 Dashboard、无需联网即可把游戏添加到 SteamVR（见下）。
+
+## 离线添加游戏到 SteamVR
+
+编译出命令行工具后即可纯本地操作（不联网、不需要 Steam 正在运行）：
+
+```bash
+cargo build -p alvr_dashboard --bin alvr-steam-tool
+BIN=target/debug/alvr-steam-tool
+
+# 添加游戏并立即同步到 SteamVR（可执行文件可暂不存在，便于预配置）
+$BIN add "我的游戏" "D:/games/game.exe" --steam-path "C:/Program Files/Steam" --args "-windowed"
+
+$BIN list                       # 列出已添加的游戏
+$BIN remove <ID>                # 删除并同步
+$BIN set-path "C:/Program Files/Steam"  # 设置 Steam 路径（可不存在，自动创建）
+$BIN sync                       # 重新同步当前游戏列表
+$BIN help                       # 帮助
+```
+
+- 若指定的 Steam 目录尚不存在或尚无用户数据，会自动创建 `userdata/0/config/shortcuts.vdf`，SteamVR 首次启动即可读到。
+- 全局选项 `--config-dir DIR` 可指定游戏库配置文件目录；默认 Windows 为 `%APPDATA%/alvr-hw`，Linux/macOS 为 `~/.config/alvr-hw`。
+- 同步时只覆盖本工具管理的条目，保留用户已有的其他非 Steam 游戏。
 
 ## 本地编译
 
@@ -19,7 +42,16 @@
 
 **离线编译前提**：先在联网环境运行一次 `./scripts/build.sh` 缓存依赖，并确保 `openvr` 子模块已初始化（`git submodule update --init --depth 1 openvr`）。Linux 系统依赖安装命令可用 `./scripts/build.sh --check-deps` 查看。
 
-推送到 `main` 或创建 PR 时，GitHub Actions（`.github/workflows/build-alvr-hw.yml`）会自动编译并运行测试；也可在 Actions 页面手动触发。
+## GitHub Actions 自动编译与上传
+
+`.github/workflows/build-alvr-hw.yml` 在 push/PR 到 `main`、手动触发、或推送 `v*` 标签时运行：
+
+- **校验**：编译 Dashboard + 离线工具，运行游戏库单元测试。
+- **服务端**：Windows（`alvr_streamer_windows.zip`）与 Linux（`alvr_streamer_linux.tar.xz`）两个平台编译打包。
+- **客户端**：Android OpenXR APK（`alvr_client_android.apk`）。
+- **上传**：所有产物作为 Actions artifact 上传；推送 `v*` 标签时自动上传到对应 GitHub Release。
+
+也可在 Actions 页面手动触发。
 
 ---
 
