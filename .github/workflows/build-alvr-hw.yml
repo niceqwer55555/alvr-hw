@@ -160,6 +160,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # 打包源码需要完整源码（含 openvr 子模块，便于解压后离线编译）
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -173,16 +178,34 @@ jobs:
           done
           ls -lh ./*.zip
 
+      - name: 打包源码（含子模块，可离线编译）
+        run: |
+          set -e
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="alvr-hw-${TAG}-source.tar.gz"
+          # 排除 .git（含子模块的 gitdir 指针）、target 构建产物、下载的 artifacts，
+          # 保留 openvr 子模块源码，便于解压后直接离线编译。
+          tar -czf "$ARCHIVE" \
+            --exclude='*/.git' \
+            --exclude='./target' \
+            --exclude='./artifacts' \
+            --exclude="$ARCHIVE" \
+            .
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          ls -lh "$ARCHIVE"*
+
       - name: 上传到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # 本 job 无 checkout，工作目录不是 git 仓库；必须显式指定仓库，
-          # 否则 gh 会尝试从 git remote 推断仓库并报 "not a git repository"。
+          # 显式指定仓库，避免 gh 依赖 git remote 推断（更健壮）。
           REPO="${GITHUB_REPOSITORY}"
+          ARCHIVE="alvr-hw-${TAG}-source.tar.gz"
           # 若 tag 尚无对应 Release，先创建一个（带自动生成的说明）。
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
           fi
-          gh release upload "$TAG" artifacts/*.zip --repo "$REPO" --clobber
+          gh release upload "$TAG" \
+            artifacts/*.zip "$ARCHIVE" "${ARCHIVE}.sha256" \
+            --repo "$REPO" --clobber
