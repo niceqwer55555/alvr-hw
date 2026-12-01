@@ -9,11 +9,15 @@
 //!   alvr-steam-tool list
 //!   alvr-steam-tool remove <ID>
 //!   alvr-steam-tool set-path <PATH>
+//!   alvr-steam-tool set-steamvr <PATH>
+//!   alvr-steam-tool set-launch-mode <M>  启动方式：auto|steam|custom
+//!   alvr-steam-tool launch               按当前启动方式启动 SteamVR
 //!   alvr-steam-tool sync
 //!   alvr-steam-tool help
 //!
 //! 全局选项：
 //!   --mode native|steam|both  同步模式（默认 native，直接写入 SteamVR 游戏库）
+//!   --launch-mode M           启动方式（默认 auto：自定义客户端 → Steam → 自动检测）
 //!   --config-dir DIR          游戏库配置文件目录
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,7 +25,7 @@
 mod game_library;
 
 #[cfg(not(target_arch = "wasm32"))]
-use game_library::{GameLibrary, SyncMode};
+use game_library::{GameLibrary, SteamvrLaunchMode, SyncMode};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn default_config_dir() -> std::path::PathBuf {
@@ -74,13 +78,20 @@ fn print_help() {
     println!("  alvr-steam-tool remove <ID>          删除游戏并同步");
     println!("  alvr-steam-tool set-path <PATH>      设置 Steam 路径（可不存在，自动创建）");
     println!("  alvr-steam-tool set-steamvr <PATH>   设置自定义 SteamVR 可执行文件路径");
-    println!("  alvr-steam-tool launch               启动 SteamVR（优先用自定义路径）");
+    println!("  alvr-steam-tool set-launch-mode <M>  设置启动方式 auto|steam|custom（持久化）");
+    println!("  alvr-steam-tool launch               按当前启动方式启动 SteamVR");
     println!("  alvr-steam-tool sync                 将当前游戏列表同步到 SteamVR");
     println!("  alvr-steam-tool help                 显示本帮助");
+    println!();
+    println!("启动方式（--launch-mode / set-launch-mode）:");
+    println!("  auto   ：自定义 SteamVR 客户端 → 通过 Steam 客户端 → 自动检测（默认）");
+    println!("  steam  ：通过 Steam 客户端启动（steam://rungameid/250820）");
+    println!("  custom ：直接启动自定义/检测到的 SteamVR 客户端，不依赖 Steam");
     println!();
     println!("全局选项:");
     println!("  --mode native|steam|both  同步模式（默认 native：直接写入 SteamVR 游戏库，");
     println!("                            不依赖 Steam 客户端；steam=非 Steam 游戏快捷方式；both=两者）");
+    println!("  --launch-mode M           临时覆盖本次启动方式（auto|steam|custom，不持久化）");
     println!("  --config-dir DIR          指定游戏库配置文件目录");
     println!("默认配置目录: {}", default_config_dir().display());
 }
@@ -99,6 +110,8 @@ fn main() {
     let mode = take_option(&mut args, "--mode")
         .and_then(|m| SyncMode::from_str(&m))
         .unwrap_or_default();
+    let launch_mode = take_option(&mut args, "--launch-mode")
+        .and_then(|m| SteamvrLaunchMode::from_str(&m));
     let cmd = args.remove(0);
 
     if cmd == "help" || cmd == "-h" || cmd == "--help" {
@@ -107,6 +120,10 @@ fn main() {
     }
 
     let mut lib = GameLibrary::load(&config_dir);
+    // --launch-mode 可临时覆盖本次启动方式（不持久化）；set-launch-mode 才持久化。
+    if let Some(lm) = launch_mode {
+        lib.set_launch_mode_override(lm);
+    }
 
     match cmd.as_str() {
         "add" => {
@@ -197,10 +214,27 @@ fn main() {
                 Err(e) => eprintln!("设置失败: {e}"),
             }
         }
-        "launch" => match lib.launch_steamvr() {
-            Ok(path) => println!("已启动 SteamVR: {}", path.display()),
-            Err(e) => eprintln!("启动失败: {e}"),
-        },
+        "set-launch-mode" => {
+            if args.is_empty() {
+                eprintln!("用法: alvr-steam-tool set-launch-mode <auto|steam|custom>");
+                return;
+            }
+            let value = args.remove(0);
+            match SteamvrLaunchMode::from_str(&value) {
+                Some(lm) => match lib.set_steamvr_launch_mode(lm) {
+                    Ok(()) => println!("SteamVR 启动方式已设置为: {}", lm.as_str()),
+                    Err(e) => eprintln!("设置失败: {e}"),
+                },
+                None => eprintln!("无效的启动方式: {value}（可用 auto|steam|custom）"),
+            }
+        }
+        "launch" => {
+            println!("启动方式: {}", lib.steamvr_launch_mode().as_str());
+            match lib.launch_steamvr() {
+                Ok(path) => println!("已启动 SteamVR: {}", path.display()),
+                Err(e) => eprintln!("启动失败: {e}"),
+            }
+        }
         "sync" => match lib.sync(mode) {
             Ok(n) => println!("已同步到 {}（{n} 个目标）", mode_label(mode)),
             Err(e) => eprintln!("同步失败: {e}"),

@@ -5,7 +5,7 @@
 - **中文支持**：Dashboard 界面与设置项支持简体中文，可在侧边栏切换语言（自动保存）。
 - **游戏库功能**：在 Dashboard 的「🎮 游戏库」页添加/编辑游戏并同步到 SteamVR，打开 SteamVR 后即可在库中看到；支持自定义 Steam 路径、启动参数、自定义图标与封面。
 - **SteamVR 原生游戏库（不依赖 Steam 客户端）**：默认通过 SteamVR 原生 VRMANIFEST 机制，把游戏直接注册进 SteamVR 游戏库，无需 Steam 客户端、无需 `shortcuts.vdf`。可选三种同步模式：`native`（默认）、`steam`、`both`。
-- **自定义 SteamVR 启动路径**：可指定 SteamVR 可执行文件路径并一键启动，未设置时自动检测。
+- **兼容两种 SteamVR 启动方式**：支持「通过 Steam 客户端启动」与「自定义 SteamVR 客户端直接启动」；提供 `auto`（自定义客户端 → Steam → 自动检测，默认）、`steam`、`custom` 三种方式，可随时切换。
 - **离线游戏库工具**：独立的 `alvr-steam-tool` 命令行工具，无需启动 Dashboard、无需联网即可把游戏添加到 SteamVR（见下）。
 
 ## 离线添加游戏到 SteamVR
@@ -23,7 +23,8 @@ $BIN list                       # 列出已添加的游戏
 $BIN remove <ID>                # 删除并同步
 $BIN set-path "C:/Program Files/Steam"          # 设置 Steam 路径（可不存在，自动创建）
 $BIN set-steamvr "D:/SteamVR/bin/win64/vrmonitor.exe"  # 设置自定义 SteamVR 可执行文件路径
-$BIN launch                     # 启动 SteamVR（优先用自定义路径，否则自动检测）
+$BIN set-launch-mode auto       # 设置启动方式：auto|steam|custom（持久化）
+$BIN launch                     # 按当前启动方式启动 SteamVR
 $BIN sync                       # 重新同步当前游戏列表
 $BIN help                       # 帮助
 ```
@@ -44,6 +45,24 @@ $BIN --mode both add "游戏" "D:/game.exe"   # 双模式
 - `native` 模式只管理自己生成的 `alvrhw_*.vrmanifest`，**保留 appconfig.json 中已有的其他 manifest**；删除游戏时自动移除对应条目。
 - 全局选项 `--config-dir DIR` 可指定游戏库配置文件目录（默认 Windows `%APPDATA%/alvr-hw`，Linux/macOS `~/.config/alvr-hw`）。
 - Dashboard 的「SteamVR 设置」区可设置自定义 SteamVR 路径并一键启动；「同步模式」区可切换上述三种模式。
+
+### SteamVR 启动方式
+
+兼容「通过 Steam 启动」与「自定义 SteamVR 客户端」，可用 `set-launch-mode` 持久化设置，或用全局选项 `--launch-mode` 临时覆盖本次启动：
+
+| 方式 | 说明 |
+|------|------|
+| `auto`（默认） | 优先用自定义 SteamVR 客户端 → 否则通过 Steam 客户端（`steam://rungameid/250820`）→ 再否则自动检测常见 SteamVR 可执行文件 |
+| `steam` | 强制通过 Steam 客户端启动 SteamVR（需已安装 Steam） |
+| `custom` | 直接启动自定义/检测到的 SteamVR 可执行客户端，不依赖 Steam |
+
+```bash
+$BIN set-launch-mode steam      # 固定通过 Steam 启动
+$BIN --launch-mode custom launch   # 本次直接用自定义客户端启动（不持久化）
+$BIN launch                     # 按已保存的方式启动
+```
+
+两种启动方式都兼容本项目的游戏库（`native`/`steam`/`both` 同步模式）：无论由 Steam 还是直接由 SteamVR 启动，游戏都会出现在 SteamVR 库中。Dashboard 的「SteamVR 设置」区也提供启动方式单选。
 
 ## 本地编译
 

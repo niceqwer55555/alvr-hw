@@ -60,6 +60,9 @@ struct LibraryData {
     /// 用户自定义的 SteamVR 可执行文件路径（为空表示自动检测/通过 Steam 启动）。
     #[serde(default)]
     steamvr_exe_path: String,
+    /// SteamVR 启动方式：auto / steam / custom（为空按 auto 处理，兼容旧配置）。
+    #[serde(default)]
+    steamvr_launch_mode: String,
 }
 
 /// 游戏库同步模式。
@@ -92,11 +95,50 @@ impl SyncMode {
     }
 }
 
+/// SteamVR 启动方式：兼容「通过 Steam 客户端启动」与「自定义 SteamVR 客户端直接启动」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteamvrLaunchMode {
+    /// 自动：优先用自定义客户端；否则通过 Steam 客户端；再否则自动检测常见 SteamVR 可执行文件。
+    Auto,
+    /// 通过 Steam 客户端启动 SteamVR（steam://rungameid/250820）。
+    ViaSteam,
+    /// 直接启动自定义/自动检测到的 SteamVR 可执行客户端（不经过 Steam）。
+    CustomClient,
+}
+
+impl Default for SteamvrLaunchMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl SteamvrLaunchMode {
+    /// 从字符串解析：auto / steam / custom（及其别名）。
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" | "automatic" | "" => Some(Self::Auto),
+            "steam" | "via-steam" | "via_steam" | "client" => Some(Self::ViaSteam),
+            "custom" | "direct" | "exe" => Some(Self::CustomClient),
+            _ => None,
+        }
+    }
+
+    /// 持久化用的稳定字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ViaSteam => "steam",
+            Self::CustomClient => "custom",
+        }
+    }
+}
+
 /// 游戏库：持有当前游戏列表、自定义 Steam 路径，并负责持久化与同步。
 pub struct GameLibrary {
     games: Vec<Game>,
     steam_path: String,
     steamvr_exe_path: String,
+    steamvr_launch_mode: SteamvrLaunchMode,
     config_path: PathBuf,
 }
 
@@ -118,10 +160,13 @@ impl GameLibrary {
                 })
             })
             .unwrap_or_default();
+        let steamvr_launch_mode = SteamvrLaunchMode::from_str(&data.steamvr_launch_mode)
+            .unwrap_or_default();
         Self {
             games: data.games,
             steam_path: data.steam_path,
             steamvr_exe_path: data.steamvr_exe_path,
+            steamvr_launch_mode,
             config_path,
         }
     }
@@ -135,6 +180,7 @@ impl GameLibrary {
             games: self.games.clone(),
             steam_path: self.steam_path.clone(),
             steamvr_exe_path: self.steamvr_exe_path.clone(),
+            steamvr_launch_mode: self.steamvr_launch_mode.as_str().to_owned(),
         };
         let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         fs::write(&self.config_path, text).map_err(|e| e.to_string())
@@ -167,15 +213,70 @@ impl GameLibrary {
         self.persist()
     }
 
-    /// 启动 SteamVR：优先使用用户自定义的 SteamVR 可执行文件路径；
-    /// 若未设置，则尝试在 Steam 目录下自动查找常见的 SteamVR 可执行文件。
-    /// 返回实际启动使用的路径。
+    /// 当前 SteamVR 启动方式。
+    pub fn steamvr_launch_mode(&self) -> SteamvrLaunchMode {
+        self.steamvr_launch_mode
+    }
+
+    /// 设置 SteamVR 启动方式并持久化。
+    pub fn set_steamvr_launch_mode(&mut self, mode: SteamvrLaunchMode) -> Result<(), String> {
+        self.steamvr_launch_mode = mode;
+        self.persist()
+    }
+
+    /// 临时覆盖本次启动方式（不持久化），用于 CLI 的 --launch-mode 参数。
+    pub fn set_launch_mode_override(&mut self, mode: SteamvrLaunchMode) {
+        self.steamvr_launch_mode = mode;
+    }
+
+    /// 启动 SteamVR，返回实际用于启动的可执行文件（Steam 客户端或自定义 SteamVR 客户端）。
+    /// 行为由 steamvr_launch_mode 决定：
+    /// - steam  ：通过 Steam 客户端（steam://rungameid/250820）启动
+    /// - custom ：直接启动自定义/自动检测到的 SteamVR 可执行客户端
+    /// - auto   ：自定义客户端 → Steam 客户端 → 自动检测客户端（依次回退）
     pub fn launch_steamvr(&self) -> Result<PathBuf, String> {
-        let exe = self.resolve_steamvr_exe().ok_or_else(|| {
-            "未找到 SteamVR 可执行文件，请在游戏库中设置自定义 SteamVR 路径".to_string()
+        match self.steamvr_launch_mode {
+            SteamvrLaunchMode::ViaSteam => self.launch_via_steam(),
+            SteamvrLaunchMode::CustomClient => self.launch_custom_client(),
+            SteamvrLaunchMode::Auto => {
+                if self.custom_steamvr_exe().is_some() {
+                    return self.launch_custom_client();
+                }
+                if let Ok(exe) = self.launch_via_steam() {
+                    return Ok(exe);
+                }
+                self.launch_custom_client()
+            }
+        }
+    }
+
+    /// 通过 Steam 客户端启动 SteamVR（Steam AppID 250820）。
+    fn launch_via_steam(&self) -> Result<PathBuf, String> {
+        let steam = self.resolve_steam_exe().ok_or_else(|| {
+            "未找到 Steam 客户端，无法经由 Steam 启动 SteamVR（可设置 Steam 路径或改用自定义客户端）"
+                .to_string()
         })?;
+        let mut command = Command::new(&steam);
+        #[cfg(windows)]
+        command.args(["-applaunch", "250820"]);
+        #[cfg(not(windows))]
+        command.arg("steam://rungameid/250820");
+        command
+            .spawn()
+            .map_err(|e| format!("通过 Steam 启动 SteamVR 失败（{}）：{e}", steam.display()))?;
+        Ok(steam)
+    }
+
+    /// 直接启动 SteamVR 客户端（不经过 Steam）：优先自定义路径，否则自动检测。
+    fn launch_custom_client(&self) -> Result<PathBuf, String> {
+        let exe = self
+            .custom_steamvr_exe()
+            .or_else(|| self.auto_detect_steamvr_exe())
+            .ok_or_else(|| {
+                "未找到 SteamVR 可执行文件，请设置自定义 SteamVR 路径或改用通过 Steam 启动"
+                    .to_string()
+            })?;
         let mut command = Command::new(&exe);
-        // 若设置了工作目录（可执行文件所在目录），按 SteamVR 惯例指定。
         if let Some(dir) = exe.parent() {
             command.current_dir(dir);
         }
@@ -185,18 +286,46 @@ impl GameLibrary {
         Ok(exe)
     }
 
-    /// 解析要使用的 SteamVR 可执行文件路径。
-    fn resolve_steamvr_exe(&self) -> Option<PathBuf> {
+    /// 用户自定义的 SteamVR 客户端路径（存在才返回）。
+    fn custom_steamvr_exe(&self) -> Option<PathBuf> {
         let custom = self.steamvr_exe_path.trim();
-        if !custom.is_empty() {
-            let path = PathBuf::from(custom);
-            if path.is_file() {
-                return Some(path);
-            }
+        if custom.is_empty() {
             return None;
         }
-        // 自动检测：Steam 目录下的常见 SteamVR 可执行文件。
+        let path = PathBuf::from(custom);
+        path.is_file().then_some(path)
+    }
+
+    /// 解析自定义或自动检测到的 SteamVR 客户端可执行文件。
+    fn resolve_steamvr_exe(&self) -> Option<PathBuf> {
+        self.custom_steamvr_exe()
+            .or_else(|| self.auto_detect_steamvr_exe())
+    }
+
+    /// 自动检测 Steam 目录下的常见 SteamVR 可执行文件。
+    fn auto_detect_steamvr_exe(&self) -> Option<PathBuf> {
+        for root in self.steam_roots() {
+            // 先尝试用户 Steam 路径本身作为 Steam 根目录
+            for rel in [
+                "steamapps/common/SteamVR/bin/win64/vrstartup.exe",
+                "steamapps/common/SteamVR/bin/vrmonitor.sh",
+                "steamapps/common/SteamVR/bin/win64/vrmonitor.exe",
+            ] {
+                let exe = root.join(rel);
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+        None
+    }
+
+    /// 汇总 Steam 根目录候选（自定义路径、环境变量、注册表、常见安装位置）。
+    fn steam_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(path) = non_empty_path(self.steam_path.trim()) {
+            roots.push(path);
+        }
         if let Some(path) = std::env::var_os("STEAM_PATH") {
             roots.push(PathBuf::from(path));
         }
@@ -217,18 +346,32 @@ impl GameLibrary {
             roots.push(home.join(".steam/steam"));
             roots.push(home.join(".local/share/Steam"));
         }
+        roots
+    }
 
-        // 候选相对路径（相对 Steam 根目录）。
-        let candidates = [
-            "steamapps/common/SteamVR/bin/win64/vrstartup.exe",
-            "steamapps/common/SteamVR/bin/vrmonitor.sh",
-            "steamapps/common/SteamVR/bin/win64/vrmonitor.exe",
-        ];
-        for root in roots {
-            for rel in candidates {
-                let exe = root.join(rel);
+    /// 查找 Steam 客户端可执行文件（用于通过 Steam 启动 SteamVR）。
+    fn resolve_steam_exe(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        const NAMES: &[&str] = &["steam.exe"];
+        #[cfg(not(windows))]
+        const NAMES: &[&str] = &["steam.sh", "steam"];
+
+        for root in self.steam_roots() {
+            for name in NAMES {
+                let exe = root.join(name);
                 if exe.is_file() {
                     return Some(exe);
+                }
+            }
+        }
+        // 再从 PATH 中查找
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                for name in NAMES {
+                    let exe = dir.join(name);
+                    if exe.is_file() {
+                        return Some(exe);
+                    }
                 }
             }
         }
@@ -955,5 +1098,64 @@ mod tests {
         assert_eq!(SyncMode::from_str("BOTH"), Some(SyncMode::Both));
         assert_eq!(SyncMode::from_str("unknown"), None);
         assert_eq!(SyncMode::default(), SyncMode::SteamVRNative);
+    }
+
+    #[test]
+    fn steamvr_launch_mode_parsing() {
+        assert_eq!(
+            SteamvrLaunchMode::from_str("auto"),
+            Some(SteamvrLaunchMode::Auto)
+        );
+        assert_eq!(
+            SteamvrLaunchMode::from_str("STEAM"),
+            Some(SteamvrLaunchMode::ViaSteam)
+        );
+        assert_eq!(
+            SteamvrLaunchMode::from_str("via-steam"),
+            Some(SteamvrLaunchMode::ViaSteam)
+        );
+        assert_eq!(
+            SteamvrLaunchMode::from_str("custom"),
+            Some(SteamvrLaunchMode::CustomClient)
+        );
+        assert_eq!(SteamvrLaunchMode::from_str("unknown"), None);
+        assert_eq!(SteamvrLaunchMode::default(), SteamvrLaunchMode::Auto);
+        assert_eq!(SteamvrLaunchMode::Auto.as_str(), "auto");
+    }
+
+    #[test]
+    fn launch_mode_roundtrip_and_legacy_compat() {
+        let temp = std::env::temp_dir().join(format!(
+            "alvr_launch_mode_test_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let mut lib = GameLibrary::load(&temp);
+        assert_eq!(lib.steamvr_launch_mode(), SteamvrLaunchMode::Auto);
+
+        lib.set_steamvr_launch_mode(SteamvrLaunchMode::ViaSteam)
+            .unwrap();
+        let loaded = GameLibrary::load(&temp);
+        assert_eq!(loaded.steamvr_launch_mode(), SteamvrLaunchMode::ViaSteam);
+
+        lib.set_steamvr_launch_mode(SteamvrLaunchMode::CustomClient)
+            .unwrap();
+        let loaded = GameLibrary::load(&temp);
+        assert_eq!(
+            loaded.steamvr_launch_mode(),
+            SteamvrLaunchMode::CustomClient
+        );
+
+        // 旧格式（缺少 steamvr_launch_mode 字段）应回退为 auto
+        let legacy = serde_json::json!({
+            "games": [],
+            "steam_path": "",
+            "steamvr_exe_path": ""
+        });
+        fs::write(temp.join("game_library.json"), legacy.to_string()).unwrap();
+        let loaded = GameLibrary::load(&temp);
+        assert_eq!(loaded.steamvr_launch_mode(), SteamvrLaunchMode::Auto);
+
+        let _ = fs::remove_dir_all(&temp);
     }
 }

@@ -1,6 +1,6 @@
 //! 游戏库标签页：让用户在 Dashboard 中添加/编辑游戏并同步到 SteamVR 库。
 
-use crate::game_library::{GameLibrary, SyncMode};
+use crate::game_library::{GameLibrary, SteamvrLaunchMode, SyncMode};
 use alvr_gui_common::{i18n::tr, theme};
 use eframe::egui::{self, Grid, Layout, RichText, ScrollArea, Ui};
 
@@ -147,6 +147,25 @@ impl GameLibraryTab {
             .inner_margin(theme::FRAME_PADDING)
             .show(ui, |ui| {
                 ui.label(RichText::new(tr("SteamVR Settings")).strong());
+                // 启动方式：兼容「通过 Steam 启动」与「自定义 SteamVR 客户端」
+                ui.horizontal(|ui| {
+                    ui.label(tr("Launch mode"));
+                    let current = self.library.steamvr_launch_mode();
+                    let modes = [
+                        (SteamvrLaunchMode::Auto, tr("Auto")),
+                        (SteamvrLaunchMode::ViaSteam, tr("Via Steam")),
+                        (SteamvrLaunchMode::CustomClient, tr("Custom client")),
+                    ];
+                    for (mode, label) in modes {
+                        let selected = current == mode;
+                        if ui.selectable_label(selected, label).clicked() && !selected {
+                            match self.library.set_steamvr_launch_mode(mode) {
+                                Ok(()) => self.set_status(tr("Launch mode saved."), false),
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label(tr("SteamVR exe path"));
                     ui.text_edit_singleline(&mut self.steamvr_exe_input);
