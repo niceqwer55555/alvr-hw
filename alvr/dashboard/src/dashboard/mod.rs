@@ -12,7 +12,7 @@ use alvr_common::{
     parking_lot::{Condvar, Mutex},
 };
 use alvr_events::EventType;
-use alvr_gui_common::theme;
+use alvr_gui_common::{i18n::{self, Language, tr}, theme};
 use alvr_packets::{ClientConnectionsAction, PathValuePair};
 use alvr_session::SessionConfig;
 use eframe::egui::{
@@ -51,6 +51,8 @@ enum Tab {
     Settings,
     #[cfg(not(target_arch = "wasm32"))]
     Installation,
+    #[cfg(not(target_arch = "wasm32"))]
+    GameLibrary,
     Logs,
     Debug,
     About,
@@ -62,18 +64,21 @@ pub struct Dashboard {
     server_restarting: Arc<Mutex<bool>>,
     server_restarting_condvar: Arc<Condvar>,
     selected_tab: Tab,
-    tab_labels: BTreeMap<Tab, &'static str>,
+    tab_labels: BTreeMap<Tab, String>,
     connections_tab: DevicesTab,
     statistics_tab: StatisticsTab,
     settings_tab: SettingsTab,
     #[cfg(not(target_arch = "wasm32"))]
     installation_tab: components::InstallationTab,
+    #[cfg(not(target_arch = "wasm32"))]
+    game_library_tab: components::GameLibraryTab,
     logs_tab: LogsTab,
     notification_bar: NotificationBar,
     setup_wizard: SetupWizard,
     new_version_popup: Option<components::NewVersionPopup>,
     setup_wizard_open: bool,
     session: Option<SessionConfig>,
+    language: Language,
 }
 
 impl Dashboard {
@@ -89,14 +94,16 @@ impl Dashboard {
             server_restarting_condvar: Arc::new(Condvar::new()),
             selected_tab: Tab::Devices,
             tab_labels: [
-                (Tab::Devices, "🔌  Devices"),
-                (Tab::Statistics, "📈  Statistics"),
-                (Tab::Settings, "🔧  Settings"),
+                (Tab::Devices, tr("🔌  Devices")),
+                (Tab::Statistics, tr("📈  Statistics")),
+                (Tab::Settings, tr("🔧  Settings")),
                 #[cfg(not(target_arch = "wasm32"))]
-                (Tab::Installation, "💾  Installation"),
-                (Tab::Logs, "📝  Logs"),
-                (Tab::Debug, "🐞  Debug"),
-                (Tab::About, "ℹ  About"),
+                (Tab::Installation, tr("💾  Installation")),
+                #[cfg(not(target_arch = "wasm32"))]
+                (Tab::GameLibrary, tr("🎮  Games")),
+                (Tab::Logs, tr("📝  Logs")),
+                (Tab::Debug, tr("🐞  Debug")),
+                (Tab::About, tr("ℹ  About")),
             ]
             .into_iter()
             .collect(),
@@ -105,13 +112,33 @@ impl Dashboard {
             settings_tab: SettingsTab::new(),
             #[cfg(not(target_arch = "wasm32"))]
             installation_tab: components::InstallationTab::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            game_library_tab: components::GameLibraryTab::new(),
             logs_tab: LogsTab::new(),
             notification_bar: NotificationBar::new(),
             setup_wizard: SetupWizard::new(),
             setup_wizard_open: false,
             session: None,
             new_version_popup: None,
+            language: i18n::current_language(),
         }
+    }
+
+    /// 语言变化时刷新所有标签页标题。
+    fn refresh_tab_labels(&mut self) {
+        self.tab_labels.clear();
+        self.tab_labels.extend([
+            (Tab::Devices, tr("🔌  Devices")),
+            (Tab::Statistics, tr("📈  Statistics")),
+            (Tab::Settings, tr("🔧  Settings")),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Tab::Installation, tr("💾  Installation")),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Tab::GameLibrary, tr("🎮  Games")),
+            (Tab::Logs, tr("📝  Logs")),
+            (Tab::Debug, tr("🐞  Debug")),
+            (Tab::About, tr("ℹ  About")),
+        ]);
     }
 
     // This call may block
@@ -144,6 +171,12 @@ impl Dashboard {
 impl eframe::App for Dashboard {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let mut requests = vec![];
+
+        // 语言切换后刷新标签页标题
+        if self.language != i18n::current_language() {
+            self.language = i18n::current_language();
+            self.refresh_tab_labels();
+        }
 
         let connected_to_server = self.data_sources.server_connected();
 
@@ -199,7 +232,7 @@ impl eframe::App for Dashboard {
                 // todo: find a way to center both vertically and horizontally
                 ui.vertical_centered(|ui| {
                     ui.add_space(100.0);
-                    ui.heading(RichText::new("SteamVR is restarting").size(30.0));
+                    ui.heading(RichText::new(tr("SteamVR is restarting")).size(30.0));
                 });
             });
 
@@ -249,9 +282,36 @@ impl eframe::App for Dashboard {
                         egui::warn_if_debug_build(ui);
                     });
 
+                    // 语言选择器
+                    let mut selected_language = i18n::current_language();
+                    ui.with_layout(Layout::top_down_justified(Align::Center), |ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(tr("Language")).size(12.0));
+                        egui::ComboBox::from_id_salt("language-selector")
+                            .selected_text(selected_language.display_name())
+                            .show_ui(ui, |ui| {
+                                for language in Language::ALL {
+                                    ui.selectable_value(
+                                        &mut selected_language,
+                                        language,
+                                        language.display_name(),
+                                    );
+                                }
+                            });
+                    });
+                    if selected_language != i18n::current_language() {
+                        i18n::set_language(selected_language);
+                        self.language = selected_language;
+                        self.refresh_tab_labels();
+                        let config_dir = crate::get_filesystem_layout().config_dir;
+                        std::fs::create_dir_all(&config_dir).ok();
+                        std::fs::write(config_dir.join("language.txt"), selected_language.as_str())
+                            .ok();
+                    }
+
                     ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
                         for (tab, label) in &self.tab_labels {
-                            ui.selectable_value(&mut self.selected_tab, *tab, *label);
+                            ui.selectable_value(&mut self.selected_tab, *tab, label.as_str());
                         }
                     });
 
@@ -262,25 +322,25 @@ impl eframe::App for Dashboard {
                             ui.add_space(5.0);
 
                             if connected_to_server {
-                                if ui.button("Restart SteamVR").clicked() {
+                                if ui.button(tr("Restart SteamVR")).clicked() {
                                     self.restart_steamvr(&mut requests);
                                 }
-                            } else if ui.button("Launch SteamVR").clicked() {
+                            } else if ui.button(tr("Launch SteamVR")).clicked() {
                                 crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
                             }
 
                             ui.horizontal(|ui| {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new("SteamVR:").size(13.0));
+                                ui.label(RichText::new(tr("SteamVR:")).size(13.0));
                                 ui.add_space(-10.0);
                                 ui.with_layout(
                                     Layout::centered_and_justified(Direction::LeftToRight),
                                     |ui| {
                                         ui.label(
                                             if connected_to_server {
-                                                RichText::new("Connected").color(theme::OK_GREEN)
+                                                RichText::new(tr("Connected")).color(theme::OK_GREEN)
                                             } else {
-                                                RichText::new("Disconnected").color(theme::KO_RED)
+                                                RichText::new(tr("Disconnected")).color(theme::KO_RED)
                                             }
                                             .size(13.0),
                                         )
@@ -295,7 +355,9 @@ impl eframe::App for Dashboard {
                 .frame(Frame::new().inner_margin(Margin::same(20)).fill(theme::BG))
                 .show(ui, |ui| {
                     ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-                        ui.heading(RichText::new(self.tab_labels[&self.selected_tab]).size(25.0));
+                        ui.heading(
+                            RichText::new(self.tab_labels[&self.selected_tab].as_str()).size(25.0),
+                        );
                         match self.selected_tab {
                             Tab::Devices => {
                                 requests.extend(self.connections_tab.ui(ui, connected_to_server));
@@ -322,6 +384,10 @@ impl eframe::App for Dashboard {
                                         }
                                     }
                                 }
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Tab::GameLibrary => {
+                                self.game_library_tab.ui(ui);
                             }
                             Tab::Logs => self.logs_tab.ui(ui),
                             Tab::Debug => {

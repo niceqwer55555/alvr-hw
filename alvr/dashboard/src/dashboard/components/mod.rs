@@ -11,6 +11,8 @@ mod statistics;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod installation;
+#[cfg(not(target_arch = "wasm32"))]
+mod game_library;
 
 pub use about::*;
 pub use debug::*;
@@ -25,3 +27,5 @@ pub use statistics::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use installation::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use game_library::*;

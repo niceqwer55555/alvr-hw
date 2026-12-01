@@ -13,6 +13,8 @@ mod linux_checks;
 #[cfg(not(target_arch = "wasm32"))]
 mod logging_backend;
 #[cfg(not(target_arch = "wasm32"))]
+mod game_library;
+#[cfg(not(target_arch = "wasm32"))]
 mod steamvr_launcher;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,6 +44,12 @@ fn main() {
 
     let (server_events_sender, server_events_receiver) = mpsc::channel();
     logging_backend::init_logging(server_events_sender.clone());
+
+    // 加载界面语言设置（默认英文）
+    let language_file = get_filesystem_layout().config_dir.join("language.txt");
+    if let Ok(value) = fs::read_to_string(&language_file) {
+        alvr_gui_common::i18n::set_language(alvr_gui_common::i18n::Language::from_str(&value));
+    }
 
     // Kill any other dashboard instance
     let self_path = std::env::current_exe().unwrap().canonicalize().unwrap();

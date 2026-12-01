@@ -306,6 +306,7 @@ dependencies = [
  "nvml-wrapper",
  "pollster 1.0.1",
  "rand 0.10.1",
+ "rfd",
  "serde",
  "serde_json",
  "settings-schema",

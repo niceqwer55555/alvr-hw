@@ -44,11 +44,12 @@ fn grid_flow_inline(ui: &mut Ui, allow_inline: bool) {
 }
 
 pub fn get_display_name(id: &str, strings: &HashMap<String, String>) -> String {
-    strings.get("display_name").cloned().unwrap_or_else(|| {
+    let display_name = strings.get("display_name").cloned().unwrap_or_else(|| {
         let mut chars = id.chars();
         chars.next().unwrap().to_uppercase().collect::<String>()
             + chars.as_str().replace('_', " ").as_str()
-    })
+    });
+    alvr_gui_common::i18n::tr(&display_name)
 }
 
 pub fn f64_eq(f1: f64, f2: f64) -> bool {
