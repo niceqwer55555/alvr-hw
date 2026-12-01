@@ -3,14 +3,16 @@
 //! Steam 的非 Steam 游戏保存在 `<Steam>/userdata/<用户ID>/config/shortcuts.vdf`，
 //! 这是二进制 VDF 格式。当某个快捷方式的 `OpenVR` 字段为 1 时，SteamVR 启动后
 //! 会在其库中显示该游戏。本模块负责：
-//! - 在本机配置文件中持久化用户添加的游戏；
-//! - 检测 Steam 安装位置及所有用户目录；
+//! - 在本机配置文件中持久化用户添加的游戏及自定义 Steam 路径；
+//! - 检测 Steam 安装位置（也支持用户手动指定），定位所有用户配置目录；
 //! - 读取现有 shortcuts.vdf（保留用户已有的非 Steam 游戏），移除由本功能管理的
 //!   旧条目，写入当前游戏列表；
-//! - 为每个游戏计算与 Steam 一致的 appid（CRC32）。
+//! - 为每个游戏计算与 Steam 一致的 appid（CRC32），并可选地把自定义封面/图标
+//!   复制到 Steam 的 grid 目录，使游戏在 SteamVR/Steam 库中显示自定义 artwork。
 
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
@@ -20,7 +22,7 @@ use std::{
 const MANAGED_TAG: &str = "ALVR游戏库";
 
 /// 一个要添加到 SteamVR 库的游戏。
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Game {
     /// 稳定唯一标识（用于编辑/删除）。
     pub id: String,
@@ -32,31 +34,66 @@ pub struct Game {
     pub args: String,
     /// 工作目录（可为空）。
     pub start_dir: String,
+    /// 自定义图标图片路径（可为空）。
+    #[serde(default)]
+    pub icon: String,
+    /// 自定义封面图片路径（可为空）。
+    #[serde(default)]
+    pub cover: String,
 }
 
-/// 游戏库：持有当前游戏列表并负责持久化与同步。
+/// 持久化到 game_library.json 的数据结构。
+#[derive(Serialize, Deserialize, Default)]
+struct LibraryData {
+    #[serde(default)]
+    games: Vec<Game>,
+    /// 用户自定义的 Steam 安装路径（为空表示自动检测）。
+    #[serde(default)]
+    steam_path: String,
+}
+
+/// 游戏库：持有当前游戏列表、自定义 Steam 路径，并负责持久化与同步。
 pub struct GameLibrary {
     games: Vec<Game>,
+    steam_path: String,
     config_path: PathBuf,
 }
 
 impl GameLibrary {
     /// 从配置文件加载游戏库；文件不存在或损坏时返回一个空库。
+    /// 同时兼容旧版本（仅保存游戏数组）的格式。
     pub fn load(config_dir: &Path) -> Self {
         let config_path = config_dir.join("game_library.json");
-        let games = fs::read_to_string(&config_path)
+        let data = fs::read_to_string(&config_path)
             .ok()
-            .and_then(|text| serde_json::from_str::<Vec<Game>>(&text).ok())
+            .and_then(|text| {
+                serde_json::from_str::<LibraryData>(&text).ok().or_else(|| {
+                    serde_json::from_str::<Vec<Game>>(&text)
+                        .ok()
+                        .map(|games| LibraryData {
+                            games,
+                            steam_path: String::new(),
+                        })
+                })
+            })
             .unwrap_or_default();
-        Self { games, config_path }
+        Self {
+            games: data.games,
+            steam_path: data.steam_path,
+            config_path,
+        }
     }
 
-    /// 保存游戏列表到配置文件。
+    /// 保存游戏列表与自定义 Steam 路径到配置文件。
     fn persist(&self) -> Result<(), String> {
         if let Some(parent) = self.config_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let text = serde_json::to_string_pretty(&self.games).map_err(|e| e.to_string())?;
+        let data = LibraryData {
+            games: self.games.clone(),
+            steam_path: self.steam_path.clone(),
+        };
+        let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         fs::write(&self.config_path, text).map_err(|e| e.to_string())
     }
 
@@ -64,8 +101,21 @@ impl GameLibrary {
         &self.games
     }
 
-    /// 添加一个游戏。exe 必须为存在的可执行文件。
-    pub fn add_game(&mut self, name: &str, exe: &str, args: &str) -> Result<(), String> {
+    /// 当前自定义 Steam 路径（可能为空）。
+    pub fn steam_path(&self) -> &str {
+        &self.steam_path
+    }
+
+    /// 设置自定义 Steam 路径（留空则恢复自动检测）。
+    pub fn set_steam_path(&mut self, path: &str) -> Result<(), String> {
+        self.steam_path = path.trim().to_owned();
+        if !self.steam_path.is_empty() && !Path::new(&self.steam_path).exists() {
+            return Err(format!("路径不存在：{}", self.steam_path));
+        }
+        self.persist()
+    }
+
+    fn validate_game(name: &str, exe: &str) -> Result<PathBuf, String> {
         let name = name.trim();
         let exe = exe.trim();
         if name.is_empty() {
@@ -74,23 +124,65 @@ impl GameLibrary {
         if exe.is_empty() {
             return Err("可执行文件路径不能为空".into());
         }
-        let exe_path = PathBuf::from(exe);
-        if !exe_path.is_file() {
+        let path = PathBuf::from(exe);
+        if !path.is_file() {
             return Err(format!("找不到可执行文件：{exe}"));
         }
+        Ok(path)
+    }
 
-        let start_dir = exe_path
+    /// 添加一个游戏。exe 必须为存在的可执行文件。
+    pub fn add_game(
+        &mut self,
+        name: &str,
+        exe: &str,
+        args: &str,
+        icon: &str,
+        cover: &str,
+    ) -> Result<(), String> {
+        let path = Self::validate_game(name, exe)?;
+        let start_dir = path
             .parent()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
 
         self.games.push(Game {
             id: format!("game_{}", now_millis()),
-            name: name.to_owned(),
-            exe: exe_path.to_string_lossy().into_owned(),
+            name: name.trim().to_owned(),
+            exe: path.to_string_lossy().into_owned(),
             args: args.trim().to_owned(),
             start_dir,
+            icon: icon.trim().to_owned(),
+            cover: cover.trim().to_owned(),
         });
+        self.persist()
+    }
+
+    /// 编辑一个已存在的游戏（保留其 id）。
+    pub fn update_game(
+        &mut self,
+        id: &str,
+        name: &str,
+        exe: &str,
+        args: &str,
+        icon: &str,
+        cover: &str,
+    ) -> Result<(), String> {
+        let path = Self::validate_game(name, exe)?;
+        let game = self
+            .games
+            .iter_mut()
+            .find(|game| game.id == id)
+            .ok_or_else(|| "找不到要编辑的游戏".to_string())?;
+        game.name = name.trim().to_owned();
+        game.exe = path.to_string_lossy().into_owned();
+        game.start_dir = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        game.args = args.trim().to_owned();
+        game.icon = icon.trim().to_owned();
+        game.cover = cover.trim().to_owned();
         self.persist()
     }
 
@@ -100,12 +192,12 @@ impl GameLibrary {
         self.persist()
     }
 
-    /// 把当前游戏列表同步到所有检测到的 Steam 用户目录。返回同步的用户数量。
-    /// 若未检测到 Steam 安装则返回错误。
+    /// 把当前游戏列表同步到所有目标 Steam 用户目录。返回同步的用户数量。
+    /// 若未找到任何目标目录则返回错误。
     pub fn sync_to_steam(&self) -> Result<usize, String> {
-        let config_dirs = steam_config_dirs();
+        let config_dirs = self.resolve_config_dirs();
         if config_dirs.is_empty() {
-            return Err("未找到 Steam 安装目录，请先安装 Steam 并至少启动一次".into());
+            return Err("未找到 Steam 安装目录，请在游戏库中设置 Steam 路径或安装 Steam".into());
         }
 
         let mut synced = 0;
@@ -120,8 +212,10 @@ impl GameLibrary {
             shortcuts.retain(|entry| !entry.is_managed());
 
             // 加入当前管理的游戏。
-            for (index, game) in self.games.iter().enumerate() {
-                shortcuts.push(Shortcut::from_game(game, index));
+            for game in &self.games {
+                shortcuts.push(Shortcut::from_game(game));
+                // 复制自定义封面/图标到 Steam grid 目录。
+                self.install_artwork(game, &config_dir);
             }
 
             let bytes = build_shortcuts_vdf(&shortcuts);
@@ -130,6 +224,80 @@ impl GameLibrary {
             synced += 1;
         }
         Ok(synced)
+    }
+
+    /// 把游戏的自定义图标/封面复制到 `<config>/grid` 目录，使用 Steam 的 long appid 命名。
+    fn install_artwork(&self, game: &Game, config_dir: &Path) {
+        if game.icon.is_empty() && game.cover.is_empty() {
+            return;
+        }
+        let appid = game_appid64(game);
+        let grid_dir = config_dir.join("grid");
+        if fs::create_dir_all(&grid_dir).is_err() {
+            return;
+        }
+
+        // Steam 使用的图片文件名（long appid，64 位）。
+        let names = [
+            format!("{appid}.png"),
+            format!("{appid}_hero.png"),
+            format!("{appid}_library_600x900.png"),
+        ];
+        if let Some(cover) = non_empty_path(&game.cover) {
+            if cover.is_file() {
+                for name in &names {
+                    let _ = fs::copy(&cover, grid_dir.join(name));
+                }
+            }
+        }
+        if let Some(icon) = non_empty_path(&game.icon) {
+            if icon.is_file() {
+                let _ = fs::copy(icon, grid_dir.join(format!("{appid}_icon.png")));
+            }
+        }
+    }
+
+    /// 解析要写入的目标 config 目录列表。
+    /// 若用户设置了自定义路径，则根据其指向的内容（Steam 根目录 / userdata / 用户 config /
+    /// shortcuts.vdf 文件）灵活定位；否则自动检测。
+    fn resolve_config_dirs(&self) -> Vec<PathBuf> {
+        let custom = self.steam_path.trim();
+        if custom.is_empty() {
+            return steam_config_dirs();
+        }
+
+        let path = PathBuf::from(custom);
+        // 直接指向 shortcuts.vdf 文件 -> 取其父目录（config 目录）。
+        if path.is_file() && path.file_name() == Some(OsStr::new("shortcuts.vdf")) {
+            return vec![path.parent().map(Path::to_path_buf).unwrap_or(path)];
+        }
+        // 指向某个用户的 config 目录。
+        if path.file_name() == Some(OsStr::new("config")) {
+            return vec![path];
+        }
+        // 指向 userdata 目录 -> 遍历其下所有用户。
+        if path.file_name() == Some(OsStr::new("userdata")) {
+            return userdata_config_dirs(&path);
+        }
+        // 指向 Steam 根目录（含 userdata 子目录）。
+        let userdata = path.join("userdata");
+        if userdata.is_dir() {
+            let dirs = userdata_config_dirs(&userdata);
+            if !dirs.is_empty() {
+                return dirs;
+            }
+        }
+        // 兜底：把用户指定的路径当作 config 目录使用。
+        vec![path]
+    }
+}
+
+fn non_empty_path(value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(value))
     }
 }
 
@@ -140,9 +308,32 @@ fn now_millis() -> u128 {
         .unwrap_or(0)
 }
 
+/// 计算游戏在 Steam 中的 long appid（64 位），用于 grid 图片命名。
+fn game_appid64(game: &Game) -> u64 {
+    let quoted_exe = format!("\"{}\"", game.exe);
+    let top = crc32_iso_hdlc(format!("{}{}", quoted_exe, game.name).as_bytes()) | 0x8000_0000;
+    ((top as u64) << 32) | 0x0200_0000
+}
+
 // ── Steam 路径检测 ──────────────────────────────────────────────────────────
 
-/// 返回所有 `<Steam>/userdata/<id>/config` 目录。
+/// 遍历 userdata 目录下所有用户的 config 目录。
+fn userdata_config_dirs(userdata: &Path) -> Vec<PathBuf> {
+    let mut configs = Vec::new();
+    if let Ok(entries) = fs::read_dir(userdata) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                let config = entry.path().join("config");
+                if !configs.contains(&config) {
+                    configs.push(config);
+                }
+            }
+        }
+    }
+    configs
+}
+
+/// 自动检测：返回所有 `<Steam>/userdata/<id>/config` 目录。
 fn steam_config_dirs() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
 
@@ -174,20 +365,13 @@ fn steam_config_dirs() -> Vec<PathBuf> {
     let mut configs = Vec::new();
     let mut seen = Vec::new();
     for root in roots {
-        if !seen.contains(&root) {
-            seen.push(root.clone());
-        } else {
+        if seen.contains(&root) {
             continue;
         }
-        let userdata = root.join("userdata");
-        if let Ok(entries) = fs::read_dir(&userdata) {
-            for entry in entries.flatten() {
-                if entry.path().is_dir() {
-                    let config = entry.path().join("config");
-                    if !configs.contains(&config) {
-                        configs.push(config);
-                    }
-                }
+        seen.push(root.clone());
+        for config in userdata_config_dirs(&root.join("userdata")) {
+            if !configs.contains(&config) {
+                configs.push(config);
             }
         }
     }
@@ -248,19 +432,16 @@ fn parse_vdf_map(data: &[u8], pos: &mut usize) -> Vec<(String, VdfValue)> {
         match kind {
             0x08 => break, // map end
             0x00 => {
-                // sub-map
                 let Some(key) = read_cstring(data, pos) else { break };
                 let children = parse_vdf_map(data, pos);
                 entries.push((key, VdfValue::Map(children)));
             }
             0x01 => {
-                // string
                 let Some(key) = read_cstring(data, pos) else { break };
                 let Some(value) = read_cstring(data, pos) else { break };
                 entries.push((key, VdfValue::String(value)));
             }
             0x02 => {
-                // int32
                 let Some(key) = read_cstring(data, pos) else { break };
                 if *pos + 4 > data.len() { break; }
                 let value = i32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap());
@@ -268,7 +449,6 @@ fn parse_vdf_map(data: &[u8], pos: &mut usize) -> Vec<(String, VdfValue)> {
                 entries.push((key, VdfValue::Int32(value)));
             }
             0x04 => {
-                // int64
                 let Some(key) = read_cstring(data, pos) else { break };
                 if *pos + 8 > data.len() { break; }
                 let value = i64::from_le_bytes(data[*pos..*pos + 8].try_into().unwrap());
@@ -322,6 +502,7 @@ struct Shortcut {
     exe: String,
     start_dir: String,
     args: String,
+    icon: String,
     tags: Vec<String>,
 }
 
@@ -330,22 +511,21 @@ impl Shortcut {
         self.tags.iter().any(|tag| tag == MANAGED_TAG)
     }
 
-    fn from_game(game: &Game, index: usize) -> Self {
+    fn from_game(game: &Game) -> Self {
         // Steam 在 VDF 中保存带引号的可执行文件路径。
         let quoted_exe = format!("\"{}\"", game.exe);
         let appid = (crc32_iso_hdlc(
             format!("{}{}", quoted_exe, game.name).as_bytes(),
         ) | 0x8000_0000) as i32;
 
-        // 索引在序列化 to_vdf(index) 时使用。
-        let _ = index;
         Self {
             appid,
             app_name: game.name.clone(),
             exe: quoted_exe,
             start_dir: game.start_dir.clone(),
             args: game.args.clone(),
-            // OpenVR 分类让游戏在 SteamVR 库中显示；MANAGED_TAG 用于识别本功能管理的条目。
+            icon: game.icon.clone(),
+            // OpenVR 分类 + 标记让游戏在 SteamVR 库中显示并便于识别。
             tags: vec!["SteamVR".into(), MANAGED_TAG.into()],
         }
     }
@@ -356,7 +536,7 @@ impl Shortcut {
             ("AppName".into(), VdfValue::String(self.app_name.clone())),
             ("Exe".into(), VdfValue::String(self.exe.clone())),
             ("StartDir".into(), VdfValue::String(self.start_dir.clone())),
-            ("icon".into(), VdfValue::String(String::new())),
+            ("icon".into(), VdfValue::String(self.icon.clone())),
             ("ShortcutPath".into(), VdfValue::String(String::new())),
             ("LaunchOptions".into(), VdfValue::String(self.args.clone())),
             ("IsHidden".into(), VdfValue::Int32(0)),
@@ -430,6 +610,7 @@ fn parse_shortcuts(data: &[u8]) -> Option<Vec<Shortcut>> {
             exe: get_str("Exe"),
             start_dir: get_str("StartDir"),
             args: get_str("LaunchOptions"),
+            icon: get_str("icon"),
             tags,
         });
     }
@@ -468,6 +649,18 @@ fn crc32_iso_hdlc(data: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
+    fn sample_game() -> Game {
+        Game {
+            id: "1".into(),
+            name: "测试游戏".into(),
+            exe: "C:/games/test.exe".into(),
+            args: "--fullscreen".into(),
+            start_dir: "C:/games".into(),
+            icon: String::new(),
+            cover: String::new(),
+        }
+    }
+
     #[test]
     fn crc32_matches_known_value() {
         assert_eq!(crc32_iso_hdlc(b"hello"), 0x3610_A686);
@@ -475,14 +668,7 @@ mod tests {
 
     #[test]
     fn vdf_roundtrip_preserves_fields() {
-        let game = Game {
-            id: "1".into(),
-            name: "测试游戏".into(),
-            exe: "C:/games/test.exe".into(),
-            args: "--fullscreen".into(),
-            start_dir: "C:/games".into(),
-        };
-        let shortcut = Shortcut::from_game(&game, 0);
+        let shortcut = Shortcut::from_game(&sample_game());
         assert!(shortcut.is_managed());
         assert_eq!(shortcut.exe, "\"C:/games/test.exe\"");
 
@@ -491,5 +677,25 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].app_name, "测试游戏");
         assert!(parsed[0].is_managed());
+    }
+
+    #[test]
+    fn appid64_matches_shortcut() {
+        let game = sample_game();
+        let shortcut = Shortcut::from_game(&game);
+        let long = game_appid64(&game);
+        assert_eq!(long >> 32, (shortcut.appid as u32 as u64));
+        assert_eq!(long & 0xFFFF_FFFF, 0x0200_0000);
+    }
+
+    #[test]
+    fn config_json_roundtrip() {
+        let mut data = LibraryData::default();
+        data.games.push(sample_game());
+        data.steam_path = "/home/user/.steam/steam".into();
+        let text = serde_json::to_string(&data).unwrap();
+        let parsed: LibraryData = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.steam_path, "/home/user/.steam/steam");
+        assert_eq!(parsed.games.len(), 1);
     }
 }

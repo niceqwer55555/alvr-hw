@@ -2,8 +2,24 @@
 
 本仓库在 [ALVR](https://github.com/alvr-org/ALVR) 上游基础上构建，新增了以下特性：
 
-- **中文支持**：Dashboard 界面与设置项支持简体中文，可在设置中切换语言。
-- **游戏库功能**：可将游戏添加到 SteamVR，打开 SteamVR 后即可在库中看到已添加的游戏。
+- **中文支持**：Dashboard 界面与设置项支持简体中文，可在侧边栏切换语言（自动保存）。
+- **游戏库功能**：在 Dashboard 的「🎮 游戏库」页添加/编辑游戏并同步到 SteamVR，打开 SteamVR 后即可在库中看到；支持自定义 Steam 路径、启动参数、自定义图标与封面，并保留已有的非 Steam 游戏。
+
+## 本地编译
+
+一键脚本 `scripts/build.sh`（支持离线编译）：
+
+```bash
+./scripts/build.sh                # 首次联网编译（拉取依赖）
+./scripts/build.sh --offline      # 离线编译（使用本地 cargo 缓存）
+./scripts/build.sh --release      # 发布构建
+./scripts/build.sh --test         # 运行游戏库单元测试
+./scripts/build.sh --check-deps   # 仅检查系统依赖
+```
+
+**离线编译前提**：先在联网环境运行一次 `./scripts/build.sh` 缓存依赖，并确保 `openvr` 子模块已初始化（`git submodule update --init --depth 1 openvr`）。Linux 系统依赖安装命令可用 `./scripts/build.sh --check-deps` 查看。
+
+推送到 `main` 或创建 PR 时，GitHub Actions（`.github/workflows/build-alvr-hw.yml`）会自动编译并运行测试；也可在 Actions 页面手动触发。
 
 ---
 

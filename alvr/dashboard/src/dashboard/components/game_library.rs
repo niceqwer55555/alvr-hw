@@ -1,28 +1,93 @@
-//! 游戏库标签页：让用户在 Dashboard 中添加游戏并同步到 SteamVR 库。
+//! 游戏库标签页：让用户在 Dashboard 中添加/编辑游戏并同步到 SteamVR 库。
 
 use crate::game_library::GameLibrary;
 use alvr_gui_common::{i18n::tr, theme};
 use eframe::egui::{self, Grid, Layout, RichText, ScrollArea, Ui};
 
+/// 表单当前是否处于编辑模式（Some(id) 表示正在编辑该游戏）。
+type EditingId = Option<String>;
+
 pub struct GameLibraryTab {
     library: GameLibrary,
+    // 游戏表单
     name_input: String,
     exe_input: String,
     args_input: String,
+    icon_input: String,
+    cover_input: String,
+    editing: EditingId,
+    // Steam 路径表单
+    steam_path_input: String,
+    // 状态
     status: Option<String>,
+    status_is_error: bool,
     confirm_remove: Option<String>,
 }
 
 impl GameLibraryTab {
     pub fn new() -> Self {
         let library = GameLibrary::load(&crate::get_filesystem_layout().config_dir);
+        let steam_path_input = library.steam_path().to_owned();
         Self {
             library,
             name_input: String::new(),
             exe_input: String::new(),
             args_input: String::new(),
+            icon_input: String::new(),
+            cover_input: String::new(),
+            editing: None,
+            steam_path_input,
             status: None,
+            status_is_error: false,
             confirm_remove: None,
+        }
+    }
+
+    fn set_status(&mut self, message: String, is_error: bool) {
+        self.status = Some(message);
+        self.status_is_error = is_error;
+    }
+
+    fn clear_form(&mut self) {
+        self.name_input.clear();
+        self.exe_input.clear();
+        self.args_input.clear();
+        self.icon_input.clear();
+        self.cover_input.clear();
+        self.editing = None;
+    }
+
+    /// 表单提交：根据是否处于编辑模式调用添加或更新。
+    fn submit_form(&mut self) {
+        let result = match self.editing.clone() {
+            Some(id) => self.library.update_game(
+                &id,
+                &self.name_input,
+                &self.exe_input,
+                &self.args_input,
+                &self.icon_input,
+                &self.cover_input,
+            ),
+            None => self.library.add_game(
+                &self.name_input,
+                &self.exe_input,
+                &self.args_input,
+                &self.icon_input,
+                &self.cover_input,
+            ),
+        };
+
+        match result {
+            Ok(()) => {
+                self.clear_form();
+                let sync = self.library.sync_to_steam();
+                let message = match sync {
+                    Ok(_) => tr("Game added and synced to SteamVR."),
+                    Err(e) => format!("{}{}", tr("Failed to update SteamVR shortcuts: "), e),
+                };
+                self.set_status(message, false);
+            }
+            Err(e) => self.set_status(e, true),
         }
     }
 
@@ -30,11 +95,57 @@ impl GameLibraryTab {
         ui.label(tr("Add a game to see it in SteamVR's library."));
         ui.add_space(8.0);
 
-        // 添加游戏表单
+        // ── Steam 路径设置 ────────────────────────────────────────────────
         egui::Frame::group(ui.style())
             .fill(theme::DARKER_BG)
             .inner_margin(theme::FRAME_PADDING)
             .show(ui, |ui| {
+                ui.label(RichText::new(tr("Steam Settings")).strong());
+                ui.horizontal(|ui| {
+                    ui.label(tr("Steam path"));
+                    ui.text_edit_singleline(&mut self.steam_path_input);
+                    if ui.button(tr("Browse...")).clicked() {
+                        if let Some(path) = rfd_folder_dialog() {
+                            self.steam_path_input = path;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Save Path")).clicked() {
+                        match self.library.set_steam_path(&self.steam_path_input) {
+                            Ok(()) => {
+                                self.set_status(tr("Steam path saved."), false);
+                            }
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if ui.button(tr("Auto Detect")).clicked() {
+                        self.steam_path_input.clear();
+                        match self.library.set_steam_path("") {
+                            Ok(()) => self.set_status(tr("Auto detect enabled."), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if self.library.steam_path().is_empty() {
+                        ui.label(RichText::new(tr("Auto")).weak().italics());
+                    }
+                });
+            });
+
+        ui.add_space(10.0);
+
+        // ── 添加/编辑游戏表单 ────────────────────────────────────────────
+        let editing_label = if self.editing.is_some() {
+            tr("Edit Game")
+        } else {
+            tr("Add Game")
+        };
+        egui::Frame::group(ui.style())
+            .fill(theme::DARKER_BG)
+            .inner_margin(theme::FRAME_PADDING)
+            .show(ui, |ui| {
+                ui.label(RichText::new(editing_label.clone()).strong());
+                ui.add_space(4.0);
                 Grid::new("add-game-grid")
                     .num_columns(2)
                     .spacing([10.0, 8.0])
@@ -57,28 +168,39 @@ impl GameLibraryTab {
                         ui.label(tr("Launch options"));
                         ui.text_edit_singleline(&mut self.args_input);
                         ui.end_row();
+
+                        ui.label(tr("Custom icon"));
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.icon_input);
+                            if ui.button(tr("Browse...")).clicked() {
+                                if let Some(path) = rfd_image_dialog() {
+                                    self.icon_input = path;
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label(tr("Custom cover"));
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.cover_input);
+                            if ui.button(tr("Browse...")).clicked() {
+                                if let Some(path) = rfd_image_dialog() {
+                                    self.cover_input = path;
+                                }
+                            }
+                        });
+                        ui.end_row();
                     });
 
                 ui.add_space(8.0);
-                if ui.button(tr("Add Game")).clicked() {
-                    match self.library.add_game(
-                        &self.name_input,
-                        &self.exe_input,
-                        &self.args_input,
-                    ) {
-                        Ok(()) => {
-                            self.name_input.clear();
-                            self.exe_input.clear();
-                            self.args_input.clear();
-                            // 自动同步，添加后打开 SteamVR 即可看到游戏。
-                            self.status = Some(match self.library.sync_to_steam() {
-                                Ok(_) => tr("Game added and synced to SteamVR."),
-                                Err(e) => format!("{}{}", tr("Failed to update SteamVR shortcuts: "), e),
-                            });
-                        }
-                        Err(e) => self.status = Some(e),
+                ui.horizontal(|ui| {
+                    if ui.button(editing_label).clicked() {
+                        self.submit_form();
                     }
-                }
+                    if self.editing.is_some() && ui.button(tr("Cancel")).clicked() {
+                        self.clear_form();
+                    }
+                });
             });
 
         ui.add_space(12.0);
@@ -88,23 +210,27 @@ impl GameLibraryTab {
                 if ui.button(tr("Sync to SteamVR")).clicked() {
                     match self.library.sync_to_steam() {
                         Ok(count) => {
-                            self.status = Some(format!("{}：{}", tr("SteamVR shortcuts updated."), count));
+                            self.set_status(
+                                format!("{}：{}", tr("SteamVR shortcuts updated."), count),
+                                false,
+                            );
                         }
-                        Err(e) => {
-                            self.status = Some(format!("{}{}", tr("Failed to update SteamVR shortcuts: "), e));
-                        }
+                        Err(e) => self.set_status(
+                            format!("{}{}", tr("Failed to update SteamVR shortcuts: "), e),
+                            true,
+                        ),
                     }
                 }
             });
         });
 
         ui.add_space(6.0);
-        let games = self.library.games();
+        let games: Vec<_> = self.library.games().to_vec();
         if games.is_empty() {
             ui.label(tr("No games added yet."));
         } else {
-            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for game in games {
+            ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                for game in &games {
                     egui::Frame::group(ui.style())
                         .inner_margin(theme::FRAME_PADDING)
                         .show(ui, |ui| {
@@ -114,9 +240,20 @@ impl GameLibraryTab {
                                     if ui.button(tr("Remove")).clicked() {
                                         self.confirm_remove = Some(game.id.clone());
                                     }
+                                    if ui.button(tr("Edit")).clicked() {
+                                        self.name_input = game.name.clone();
+                                        self.exe_input = game.exe.clone();
+                                        self.args_input = game.args.clone();
+                                        self.icon_input = game.icon.clone();
+                                        self.cover_input = game.cover.clone();
+                                        self.editing = Some(game.id.clone());
+                                    }
                                 });
                             });
                             ui.label(RichText::new(&game.exe).size(11.0).weak());
+                            if !game.cover.is_empty() || !game.icon.is_empty() {
+                                ui.label(RichText::new(tr("Custom artwork set")).size(11.0).weak().italics());
+                            }
                         });
                 }
             });
@@ -124,10 +261,15 @@ impl GameLibraryTab {
 
         if let Some(status) = &self.status {
             ui.add_space(8.0);
-            ui.colored_label(theme::OK_GREEN, status);
+            let color = if self.status_is_error {
+                theme::KO_RED
+            } else {
+                theme::OK_GREEN
+            };
+            ui.colored_label(color, status);
         }
 
-        // 删除确认弹窗
+        // ── 删除确认弹窗 ──────────────────────────────────────────────────
         if let Some(id) = &self.confirm_remove {
             let id = id.clone();
             egui::Window::new(tr("Remove Game"))
@@ -141,19 +283,17 @@ impl GameLibraryTab {
                         }
                         if ui.button(tr("Remove")).clicked() {
                             self.status = match self.library.remove_game(&id) {
-                                Ok(()) => {
-                                    // 删除后同步，移除对应的 SteamVR 快捷方式。
-                                    match self.library.sync_to_steam() {
-                                        Ok(_) => Some(tr("Game removed from SteamVR.")),
-                                        Err(e) => Some(format!(
-                                            "{}{}",
-                                            tr("Failed to update SteamVR shortcuts: "),
-                                            e
-                                        )),
-                                    }
-                                }
+                                Ok(()) => match self.library.sync_to_steam() {
+                                    Ok(_) => Some(tr("Game removed from SteamVR.")),
+                                    Err(e) => Some(format!(
+                                        "{}{}",
+                                        tr("Failed to update SteamVR shortcuts: "),
+                                        e
+                                    )),
+                                },
                                 Err(e) => Some(e),
                             };
+                            self.status_is_error = false;
                             self.confirm_remove = None;
                         }
                     });
@@ -162,10 +302,24 @@ impl GameLibraryTab {
     }
 }
 
-/// 打开系统文件选择对话框，返回选中的可执行文件路径。
 fn rfd_file_dialog() -> Option<String> {
-    let dialog = rfd::FileDialog::new().set_title(tr("Select executable"));
-    dialog
+    rfd::FileDialog::new()
+        .set_title(tr("Select executable"))
+        .pick_file()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn rfd_folder_dialog() -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title(tr("Select Steam folder"))
+        .pick_folder()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn rfd_image_dialog() -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title(tr("Select image"))
+        .add_filter(tr("Image"), &["png", "jpg", "jpeg", "webp"])
         .pick_file()
         .map(|path| path.to_string_lossy().into_owned())
 }
