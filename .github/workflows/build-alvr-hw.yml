@@ -178,8 +178,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          # 本 job 无 checkout，工作目录不是 git 仓库；必须显式指定仓库，
+          # 否则 gh 会尝试从 git remote 推断仓库并报 "not a git repository"。
+          REPO="${GITHUB_REPOSITORY}"
           # 若 tag 尚无对应 Release，先创建一个（带自动生成的说明）。
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
           fi
-          gh release upload "$TAG" artifacts/*.zip --clobber
+          gh release upload "$TAG" artifacts/*.zip --repo "$REPO" --clobber
