@@ -3,7 +3,9 @@
 本仓库在 [ALVR](https://github.com/alvr-org/ALVR) 上游基础上构建，新增了以下特性：
 
 - **中文支持**：Dashboard 界面与设置项支持简体中文，可在侧边栏切换语言（自动保存）。
-- **游戏库功能**：在 Dashboard 的「🎮 游戏库」页添加/编辑游戏并同步到 SteamVR，打开 SteamVR 后即可在库中看到；支持自定义 Steam 路径、启动参数、自定义图标与封面，并保留已有的非 Steam 游戏。
+- **游戏库功能**：在 Dashboard 的「🎮 游戏库」页添加/编辑游戏并同步到 SteamVR，打开 SteamVR 后即可在库中看到；支持自定义 Steam 路径、启动参数、自定义图标与封面。
+- **SteamVR 原生游戏库（不依赖 Steam 客户端）**：默认通过 SteamVR 原生 VRMANIFEST 机制，把游戏直接注册进 SteamVR 游戏库，无需 Steam 客户端、无需 `shortcuts.vdf`。可选三种同步模式：`native`（默认）、`steam`、`both`。
+- **自定义 SteamVR 启动路径**：可指定 SteamVR 可执行文件路径并一键启动，未设置时自动检测。
 - **离线游戏库工具**：独立的 `alvr-steam-tool` 命令行工具，无需启动 Dashboard、无需联网即可把游戏添加到 SteamVR（见下）。
 
 ## 离线添加游戏到 SteamVR
@@ -14,19 +16,34 @@
 cargo build -p alvr_dashboard --bin alvr-steam-tool
 BIN=target/debug/alvr-steam-tool
 
-# 添加游戏并立即同步到 SteamVR（可执行文件可暂不存在，便于预配置）
-$BIN add "我的游戏" "D:/games/game.exe" --steam-path "C:/Program Files/Steam" --args "-windowed"
+# 添加游戏（默认 native 模式：直接写入 SteamVR 游戏库，不依赖 Steam 客户端）
+$BIN add "我的游戏" "D:/games/game.exe" --steam-path "C:/Program Files/Steam" --args "-vrmode openvr"
 
 $BIN list                       # 列出已添加的游戏
 $BIN remove <ID>                # 删除并同步
-$BIN set-path "C:/Program Files/Steam"  # 设置 Steam 路径（可不存在，自动创建）
+$BIN set-path "C:/Program Files/Steam"          # 设置 Steam 路径（可不存在，自动创建）
+$BIN set-steamvr "D:/SteamVR/bin/win64/vrmonitor.exe"  # 设置自定义 SteamVR 可执行文件路径
+$BIN launch                     # 启动 SteamVR（优先用自定义路径，否则自动检测）
 $BIN sync                       # 重新同步当前游戏列表
 $BIN help                       # 帮助
 ```
 
-- 若指定的 Steam 目录尚不存在或尚无用户数据，会自动创建 `userdata/0/config/shortcuts.vdf`，SteamVR 首次启动即可读到。
-- 全局选项 `--config-dir DIR` 可指定游戏库配置文件目录；默认 Windows 为 `%APPDATA%/alvr-hw`，Linux/macOS 为 `~/.config/alvr-hw`。
-- 同步时只覆盖本工具管理的条目，保留用户已有的其他非 Steam 游戏。
+同步模式（全局选项 `--mode`）：
+
+| 模式 | 说明 |
+|------|------|
+| `native`（默认） | SteamVR 原生 VRMANIFEST：生成 `.vrmanifest` 并写入 `<Steam>/config/appconfig.json` 的 `manifest_paths`，游戏直接出现在 SteamVR 库，**不依赖 Steam 客户端 / shortcuts.vdf** |
+| `steam` | 写入 Steam 非 Steam 游戏快捷方式 `shortcuts.vdf`（OpenVR=1） |
+| `both` | 两种都写 |
+
+```bash
+$BIN --mode steam sync          # 仅写 Steam 非 Steam 游戏
+$BIN --mode both add "游戏" "D:/game.exe"   # 双模式
+```
+
+- `native` 模式只管理自己生成的 `alvrhw_*.vrmanifest`，**保留 appconfig.json 中已有的其他 manifest**；删除游戏时自动移除对应条目。
+- 全局选项 `--config-dir DIR` 可指定游戏库配置文件目录（默认 Windows `%APPDATA%/alvr-hw`，Linux/macOS `~/.config/alvr-hw`）。
+- Dashboard 的「SteamVR 设置」区可设置自定义 SteamVR 路径并一键启动；「同步模式」区可切换上述三种模式。
 
 ## 本地编译
 

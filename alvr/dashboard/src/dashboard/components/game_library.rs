@@ -1,6 +1,6 @@
 //! 游戏库标签页：让用户在 Dashboard 中添加/编辑游戏并同步到 SteamVR 库。
 
-use crate::game_library::GameLibrary;
+use crate::game_library::{GameLibrary, SyncMode};
 use alvr_gui_common::{i18n::tr, theme};
 use eframe::egui::{self, Grid, Layout, RichText, ScrollArea, Ui};
 
@@ -18,6 +18,10 @@ pub struct GameLibraryTab {
     editing: EditingId,
     // Steam 路径表单
     steam_path_input: String,
+    // 自定义 SteamVR 可执行文件表单
+    steamvr_exe_input: String,
+    // 同步模式
+    sync_mode: SyncMode,
     // 状态
     status: Option<String>,
     status_is_error: bool,
@@ -28,6 +32,7 @@ impl GameLibraryTab {
     pub fn new() -> Self {
         let library = GameLibrary::load(&crate::get_filesystem_layout().config_dir);
         let steam_path_input = library.steam_path().to_owned();
+        let steamvr_exe_input = library.steamvr_exe_path().to_owned();
         Self {
             library,
             name_input: String::new(),
@@ -37,6 +42,8 @@ impl GameLibraryTab {
             cover_input: String::new(),
             editing: None,
             steam_path_input,
+            steamvr_exe_input,
+            sync_mode: SyncMode::default(),
             status: None,
             status_is_error: false,
             confirm_remove: None,
@@ -80,7 +87,7 @@ impl GameLibraryTab {
         match result {
             Ok(()) => {
                 self.clear_form();
-                let sync = self.library.sync_to_steam();
+                let sync = self.library.sync(self.sync_mode);
                 let message = match sync {
                     Ok(_) => tr("Game added and synced to SteamVR."),
                     Err(e) => format!("{}{}", tr("Failed to update SteamVR shortcuts: "), e),
@@ -130,6 +137,76 @@ impl GameLibraryTab {
                         ui.label(RichText::new(tr("Auto")).weak().italics());
                     }
                 });
+            });
+
+        ui.add_space(8.0);
+
+        // ── 自定义 SteamVR 启动路径 ──────────────────────────────────────
+        egui::Frame::group(ui.style())
+            .fill(theme::DARKER_BG)
+            .inner_margin(theme::FRAME_PADDING)
+            .show(ui, |ui| {
+                ui.label(RichText::new(tr("SteamVR Settings")).strong());
+                ui.horizontal(|ui| {
+                    ui.label(tr("SteamVR exe path"));
+                    ui.text_edit_singleline(&mut self.steamvr_exe_input);
+                    if ui.button(tr("Browse...")).clicked() {
+                        if let Some(path) = rfd_file_dialog() {
+                            self.steamvr_exe_input = path;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Save Path")).clicked() {
+                        match self.library.set_steamvr_exe_path(&self.steamvr_exe_input) {
+                            Ok(()) => self.set_status(tr("SteamVR path saved."), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if ui.button(tr("Auto Detect")).clicked() {
+                        self.steamvr_exe_input.clear();
+                        match self.library.set_steamvr_exe_path("") {
+                            Ok(()) => self.set_status(tr("Auto detect enabled."), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if ui.button(tr("Launch SteamVR")).clicked() {
+                        match self.library.launch_steamvr() {
+                            Ok(path) => self.set_status(
+                                format!("{}：{}", tr("SteamVR launched:"), path.display()),
+                                false,
+                            ),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                });
+                if self.library.steamvr_exe_path().is_empty() {
+                    ui.label(RichText::new(tr("Auto")).weak().italics());
+                }
+            });
+
+        ui.add_space(8.0);
+
+        // ── 同步模式 ─────────────────────────────────────────────────────
+        egui::Frame::group(ui.style())
+            .fill(theme::DARKER_BG)
+            .inner_margin(theme::FRAME_PADDING)
+            .show(ui, |ui| {
+                ui.label(RichText::new(tr("Sync mode")).strong());
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut self.sync_mode,
+                        SyncMode::SteamVRNative,
+                        tr("SteamVR library (no Steam client)"),
+                    );
+                    ui.radio_value(
+                        &mut self.sync_mode,
+                        SyncMode::SteamShortcuts,
+                        tr("Steam non-Steam games"),
+                    );
+                    ui.radio_value(&mut self.sync_mode, SyncMode::Both, tr("Both"));
+                });
+                ui.label(RichText::new(tr("Native mode adds games directly to SteamVR without Steam.")).size(11.0).weak());
             });
 
         ui.add_space(10.0);
@@ -208,7 +285,7 @@ impl GameLibraryTab {
             ui.heading(RichText::new(tr("Game Library")).size(18.0));
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(tr("Sync to SteamVR")).clicked() {
-                    match self.library.sync_to_steam() {
+                    match self.library.sync(self.sync_mode) {
                         Ok(count) => {
                             self.set_status(
                                 format!("{}：{}", tr("SteamVR shortcuts updated."), count),
@@ -283,7 +360,7 @@ impl GameLibraryTab {
                         }
                         if ui.button(tr("Remove")).clicked() {
                             self.status = match self.library.remove_game(&id) {
-                                Ok(()) => match self.library.sync_to_steam() {
+                                Ok(()) => match self.library.sync(self.sync_mode) {
                                     Ok(_) => Some(tr("Game removed from SteamVR.")),
                                     Err(e) => Some(format!(
                                         "{}{}",

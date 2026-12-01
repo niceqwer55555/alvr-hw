@@ -1,7 +1,8 @@
 //! 离线 SteamVR 游戏库工具。
 //!
-//! 无需启动 Dashboard、无需联网、无需 Steam 客户端正在运行，即可把游戏添加为
-//! Steam 非 Steam 快捷方式（OpenVR=1），打开 SteamVR 后即可在库中看到。
+//! 无需启动 Dashboard、无需联网、无需 Steam 客户端正在运行，即可把游戏添加到 SteamVR 库。
+//! 默认使用 SteamVR 原生 VRMANIFEST（--mode native）：游戏直接出现在 SteamVR 库中，
+//! 不依赖 Steam 的「非 Steam 游戏」与 shortcuts.vdf。
 //!
 //! 用法：
 //!   alvr-steam-tool add <名称> <可执行文件> [--steam-path PATH] [--args ARGS] [--icon PATH] [--cover PATH]
@@ -10,13 +11,17 @@
 //!   alvr-steam-tool set-path <PATH>
 //!   alvr-steam-tool sync
 //!   alvr-steam-tool help
+//!
+//! 全局选项：
+//!   --mode native|steam|both  同步模式（默认 native，直接写入 SteamVR 游戏库）
+//!   --config-dir DIR          游戏库配置文件目录
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "game_library/mod.rs"]
 mod game_library;
 
 #[cfg(not(target_arch = "wasm32"))]
-use game_library::GameLibrary;
+use game_library::{GameLibrary, SyncMode};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn default_config_dir() -> std::path::PathBuf {
@@ -49,20 +54,34 @@ fn take_option(args: &mut Vec<String>, key: &str) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn mode_label(mode: SyncMode) -> &'static str {
+    match mode {
+        SyncMode::SteamVRNative => "SteamVR 原生游戏库",
+        SyncMode::SteamShortcuts => "Steam 非 Steam 游戏",
+        SyncMode::Both => "SteamVR + Steam 双模式",
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn print_help() {
     println!("alvr-steam-tool - 离线添加游戏到 SteamVR 游戏库");
     println!();
     println!("用法:");
     println!("  alvr-steam-tool add <名称> <可执行文件> [选项]");
     println!("      选项: --steam-path PATH  --args ARGS  --icon PATH  --cover PATH");
-    println!("      添加后立即同步到 SteamVR（纯本地操作，不联网）");
+    println!("      添加后立即同步（纯本地操作，不联网）");
     println!("  alvr-steam-tool list                 列出已添加的游戏");
     println!("  alvr-steam-tool remove <ID>          删除游戏并同步");
     println!("  alvr-steam-tool set-path <PATH>      设置 Steam 路径（可不存在，自动创建）");
+    println!("  alvr-steam-tool set-steamvr <PATH>   设置自定义 SteamVR 可执行文件路径");
+    println!("  alvr-steam-tool launch               启动 SteamVR（优先用自定义路径）");
     println!("  alvr-steam-tool sync                 将当前游戏列表同步到 SteamVR");
     println!("  alvr-steam-tool help                 显示本帮助");
     println!();
-    println!("全局选项: --config-dir DIR  指定配置文件目录");
+    println!("全局选项:");
+    println!("  --mode native|steam|both  同步模式（默认 native：直接写入 SteamVR 游戏库，");
+    println!("                            不依赖 Steam 客户端；steam=非 Steam 游戏快捷方式；both=两者）");
+    println!("  --config-dir DIR          指定游戏库配置文件目录");
     println!("默认配置目录: {}", default_config_dir().display());
 }
 
@@ -77,6 +96,9 @@ fn main() {
     let config_dir = take_option(&mut args, "--config-dir")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_config_dir);
+    let mode = take_option(&mut args, "--mode")
+        .and_then(|m| SyncMode::from_str(&m))
+        .unwrap_or_default();
     let cmd = args.remove(0);
 
     if cmd == "help" || cmd == "-h" || cmd == "--help" {
@@ -106,9 +128,10 @@ fn main() {
             }
 
             match lib.add_game_offline(&name, &exe, &game_args, &icon, &cover) {
-                Ok(id) => match lib.sync_to_steam() {
+                Ok(id) => match lib.sync(mode) {
                     Ok(n) => println!(
-                        "已添加「{name}」并同步到 {n} 个 Steam 用户目录 (id={id})"
+                        "已添加「{name}」并同步到 {}（{n} 个目标，id={id}）",
+                        mode_label(mode)
                     ),
                     Err(e) => println!(
                         "已添加「{name}」(id={id})，但同步失败: {e}。可稍后运行 sync 重试。"
@@ -145,8 +168,8 @@ fn main() {
             }
             let id = args.remove(0);
             match lib.remove_game(&id) {
-                Ok(()) => match lib.sync_to_steam() {
-                    Ok(n) => println!("已删除并同步到 {n} 个 Steam 用户目录"),
+                Ok(()) => match lib.sync(mode) {
+                    Ok(n) => println!("已删除并同步到 {}（{n} 个目标）", mode_label(mode)),
                     Err(e) => println!("已删除，但同步失败: {e}"),
                 },
                 Err(e) => eprintln!("删除失败: {e}"),
@@ -163,8 +186,23 @@ fn main() {
                 Err(e) => eprintln!("设置失败: {e}"),
             }
         }
-        "sync" => match lib.sync_to_steam() {
-            Ok(n) => println!("已同步到 {n} 个 Steam 用户目录"),
+        "set-steamvr" => {
+            if args.is_empty() {
+                eprintln!("用法: alvr-steam-tool set-steamvr <PATH>（留空字符串恢复自动检测）");
+                return;
+            }
+            let path = args.remove(0);
+            match lib.set_steamvr_exe_path(&path) {
+                Ok(()) => println!("SteamVR 可执行文件路径已设置为: {path}"),
+                Err(e) => eprintln!("设置失败: {e}"),
+            }
+        }
+        "launch" => match lib.launch_steamvr() {
+            Ok(path) => println!("已启动 SteamVR: {}", path.display()),
+            Err(e) => eprintln!("启动失败: {e}"),
+        },
+        "sync" => match lib.sync(mode) {
+            Ok(n) => println!("已同步到 {}（{n} 个目标）", mode_label(mode)),
             Err(e) => eprintln!("同步失败: {e}"),
         },
         _ => {

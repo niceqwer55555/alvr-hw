@@ -13,11 +13,15 @@
 // 该模块同时被 Dashboard GUI 与离线 CLI 二进制复用，各自只用到部分方法。
 #![allow(dead_code)]
 
+/// SteamVR 原生 VRMANIFEST 同步（不依赖 Steam 客户端的「非 Steam 游戏」）。
+pub mod steamvr_manifest;
+
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 /// 写入 tags 的标记，用于识别哪些快捷方式由本功能管理。同步时会先移除带此标记的条目，
@@ -53,12 +57,46 @@ struct LibraryData {
     /// 用户自定义的 Steam 安装路径（为空表示自动检测）。
     #[serde(default)]
     steam_path: String,
+    /// 用户自定义的 SteamVR 可执行文件路径（为空表示自动检测/通过 Steam 启动）。
+    #[serde(default)]
+    steamvr_exe_path: String,
+}
+
+/// 游戏库同步模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncMode {
+    /// 仅写入 SteamVR 原生 VRMANIFEST（默认）：游戏直接出现在 SteamVR 库，
+    /// 不依赖 Steam 客户端、不依赖 userdata/shortcuts.vdf。
+    SteamVRNative,
+    /// 仅写入 Steam 的非 Steam 游戏快捷方式（shortcuts.vdf，OpenVR=1）。
+    SteamShortcuts,
+    /// 两种都写。
+    Both,
+}
+
+impl Default for SyncMode {
+    fn default() -> Self {
+        Self::SteamVRNative
+    }
+}
+
+impl SyncMode {
+    /// 从字符串解析（用于 CLI）：native / steam / both。
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "native" | "steamvr" | "vr" => Some(Self::SteamVRNative),
+            "steam" | "shortcuts" => Some(Self::SteamShortcuts),
+            "both" | "all" => Some(Self::Both),
+            _ => None,
+        }
+    }
 }
 
 /// 游戏库：持有当前游戏列表、自定义 Steam 路径，并负责持久化与同步。
 pub struct GameLibrary {
     games: Vec<Game>,
     steam_path: String,
+    steamvr_exe_path: String,
     config_path: PathBuf,
 }
 
@@ -75,7 +113,7 @@ impl GameLibrary {
                         .ok()
                         .map(|games| LibraryData {
                             games,
-                            steam_path: String::new(),
+                            ..Default::default()
                         })
                 })
             })
@@ -83,6 +121,7 @@ impl GameLibrary {
         Self {
             games: data.games,
             steam_path: data.steam_path,
+            steamvr_exe_path: data.steamvr_exe_path,
             config_path,
         }
     }
@@ -95,6 +134,7 @@ impl GameLibrary {
         let data = LibraryData {
             games: self.games.clone(),
             steam_path: self.steam_path.clone(),
+            steamvr_exe_path: self.steamvr_exe_path.clone(),
         };
         let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         fs::write(&self.config_path, text).map_err(|e| e.to_string())
@@ -114,6 +154,85 @@ impl GameLibrary {
     pub fn set_steam_path(&mut self, path: &str) -> Result<(), String> {
         self.steam_path = path.trim().to_owned();
         self.persist()
+    }
+
+    /// 当前自定义 SteamVR 可执行文件路径（可能为空）。
+    pub fn steamvr_exe_path(&self) -> &str {
+        &self.steamvr_exe_path
+    }
+
+    /// 设置自定义 SteamVR 可执行文件路径（留空则恢复自动检测 / 通过 Steam 启动）。
+    pub fn set_steamvr_exe_path(&mut self, path: &str) -> Result<(), String> {
+        self.steamvr_exe_path = path.trim().to_owned();
+        self.persist()
+    }
+
+    /// 启动 SteamVR：优先使用用户自定义的 SteamVR 可执行文件路径；
+    /// 若未设置，则尝试在 Steam 目录下自动查找常见的 SteamVR 可执行文件。
+    /// 返回实际启动使用的路径。
+    pub fn launch_steamvr(&self) -> Result<PathBuf, String> {
+        let exe = self.resolve_steamvr_exe().ok_or_else(|| {
+            "未找到 SteamVR 可执行文件，请在游戏库中设置自定义 SteamVR 路径".to_string()
+        })?;
+        let mut command = Command::new(&exe);
+        // 若设置了工作目录（可执行文件所在目录），按 SteamVR 惯例指定。
+        if let Some(dir) = exe.parent() {
+            command.current_dir(dir);
+        }
+        command
+            .spawn()
+            .map_err(|e| format!("启动 SteamVR 失败（{}）：{e}", exe.display()))?;
+        Ok(exe)
+    }
+
+    /// 解析要使用的 SteamVR 可执行文件路径。
+    fn resolve_steamvr_exe(&self) -> Option<PathBuf> {
+        let custom = self.steamvr_exe_path.trim();
+        if !custom.is_empty() {
+            let path = PathBuf::from(custom);
+            if path.is_file() {
+                return Some(path);
+            }
+            return None;
+        }
+        // 自动检测：Steam 目录下的常见 SteamVR 可执行文件。
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(path) = std::env::var_os("STEAM_PATH") {
+            roots.push(PathBuf::from(path));
+        }
+        #[cfg(windows)]
+        {
+            if let Some(path) = steam_path_from_registry() {
+                roots.push(path);
+            }
+            for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+                if let Some(dir) = std::env::var_os(var) {
+                    roots.push(PathBuf::from(dir).join("Steam"));
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            roots.push(home.join(".steam/steam"));
+            roots.push(home.join(".local/share/Steam"));
+        }
+
+        // 候选相对路径（相对 Steam 根目录）。
+        let candidates = [
+            "steamapps/common/SteamVR/bin/win64/vrstartup.exe",
+            "steamapps/common/SteamVR/bin/vrmonitor.sh",
+            "steamapps/common/SteamVR/bin/win64/vrmonitor.exe",
+        ];
+        for root in roots {
+            for rel in candidates {
+                let exe = root.join(rel);
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+        None
     }
 
     fn validate_game(name: &str, exe: &str) -> Result<PathBuf, String> {
@@ -262,6 +381,29 @@ impl GameLibrary {
             synced += 1;
         }
         Ok(synced)
+    }
+
+    /// 按指定模式同步游戏库。返回同步目标数量（native 为 1，steam 为用户目录数）。
+    pub fn sync(&self, mode: SyncMode) -> Result<usize, String> {
+        match mode {
+            SyncMode::SteamVRNative => self.sync_to_steamvr_native(),
+            SyncMode::SteamShortcuts => self.sync_to_steam(),
+            SyncMode::Both => {
+                let native = self.sync_to_steamvr_native()?;
+                let steam = self.sync_to_steam().unwrap_or(0);
+                Ok(native + steam)
+            }
+        }
+    }
+
+    /// 以 SteamVR 原生 VRMANIFEST 方式同步：游戏直接出现在 SteamVR 库中，
+    /// 不依赖 Steam 客户端、不依赖 userdata/shortcuts.vdf。
+    /// 返回生成的 manifest 数量。
+    pub fn sync_to_steamvr_native(&self) -> Result<usize, String> {
+        let config_dir = steamvr_manifest::resolve_steam_config_dir(self.steam_path()).ok_or_else(|| {
+            "未找到 Steam 安装目录，请在游戏库中设置 Steam 路径（SteamVR 原生模式需要 Steam 的 config 目录）".to_string()
+        })?;
+        steamvr_manifest::sync_native(&self.games, &config_dir)
     }
 
     /// 把游戏的自定义图标/封面复制到 `<config>/grid` 目录，使用 Steam 的 long appid 命名。
@@ -427,7 +569,7 @@ fn steam_config_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn steam_path_from_registry() -> Option<PathBuf> {
+pub(super) fn steam_path_from_registry() -> Option<PathBuf> {
     use std::process::Command;
     let output = Command::new("reg")
         .args(["query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath"])
@@ -783,5 +925,35 @@ mod tests {
         assert!(parsed[0].is_managed());
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn config_roundtrip_includes_steamvr_exe_path() {
+        let temp = std::env::temp_dir().join(format!(
+            "alvr_cfg_test_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let mut lib = GameLibrary::load(&temp);
+        lib.set_steamvr_exe_path("D:/SteamVR/bin/win64/vrmonitor.exe")
+            .unwrap();
+
+        // 重新加载应保留自定义 SteamVR 路径。
+        let loaded = GameLibrary::load(&temp);
+        assert_eq!(
+            loaded.steamvr_exe_path(),
+            "D:/SteamVR/bin/win64/vrmonitor.exe"
+        );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn sync_mode_parsing() {
+        assert_eq!(SyncMode::from_str("native"), Some(SyncMode::SteamVRNative));
+        assert_eq!(SyncMode::from_str("steamvr"), Some(SyncMode::SteamVRNative));
+        assert_eq!(SyncMode::from_str("steam"), Some(SyncMode::SteamShortcuts));
+        assert_eq!(SyncMode::from_str("BOTH"), Some(SyncMode::Both));
+        assert_eq!(SyncMode::from_str("unknown"), None);
+        assert_eq!(SyncMode::default(), SyncMode::SteamVRNative);
     }
 }
