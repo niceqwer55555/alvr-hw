@@ -177,4 +177,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" artifacts/*.zip --clobber
+          TAG="${GITHUB_REF_NAME}"
+          # 若 tag 尚无对应 Release，先创建一个（带自动生成的说明）。
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" artifacts/*.zip --clobber
