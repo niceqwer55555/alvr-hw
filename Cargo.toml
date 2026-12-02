@@ -2,6 +2,9 @@
 # Must be explicit: virtual workspaces default to resolver 1, ignoring the members' edition
 resolver = "3"
 members = ["alvr/*"]
+# pc-receiver 是独立的 FFmpeg 软解接收端 crate，自带 lock 文件，刻意不加入主 workspace
+# （避免上游 edition/patch 依赖干扰），因此显式排除。
+exclude = ["pc-receiver"]
 
 [workspace.package]
 version = "21.0.0-dev17"

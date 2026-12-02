@@ -78,6 +78,25 @@ $BIN launch                     # 按已保存的方式启动
 
 **离线编译前提**：先在联网环境运行一次 `./scripts/build.sh` 缓存依赖，并确保 `openvr` 子模块已初始化（`git submodule update --init --depth 1 openvr`）。Linux 系统依赖安装命令可用 `./scripts/build.sh --check-deps` 查看。
 
+## PC 软解接收端（FFmpeg 纯软件解码）
+
+`pc-receiver/` 是一个**独立 crate**（自带 `Cargo.lock`，不依赖上游 ALVR workspace），参考 `ALVR-HuaweiVR` 的 `hvr-alvr-win-sink` 实现。适合在没有硬解能力的低配 PC 上接收 ALVR 串流：
+
+- 接收 ALVR v20 H.264 Annex B 流 → **FFmpeg 子进程管道纯软解**为 BGRA 帧。
+- 视频布局为 SBS（左右并排）/ TB（上下），解码分辨率 = 单眼 × 2。
+- 自带 ALVR v20 线协议（发现/握手/控制/流/tracking）、SBS 帧输出桥接与 IMU 头姿回传。
+- 26 个单元测试覆盖协议/解码/渲染桥接/设备状态。
+
+```bash
+cd pc-receiver
+cargo test                    # 运行单元测试
+cargo build --release         # Linux 版
+cargo build --release --target x86_64-pc-windows-gnu   # Windows 版（需 mingw-w64）
+hvr-alvr-win-sink --selftest  # 协议自检
+```
+
+**运行时依赖**：需 `ffmpeg` 可执行文件（Windows 为 `ffmpeg.exe`，放同目录或加入 PATH；也可用 `FFMPEG` 环境变量指定）。详细 topology、配置、渲染器补丁见 `pc-receiver/docs/`。
+
 ## GitHub Actions 自动编译与上传
 
 `.github/workflows/build-alvr-hw.yml` 在 push/PR 到 `main`、手动触发、或推送 `v*` 标签时运行：
@@ -85,6 +104,7 @@ $BIN launch                     # 按已保存的方式启动
 - **校验**：编译 Dashboard + 离线工具，运行游戏库单元测试。
 - **服务端**：Windows（`alvr_streamer_windows.zip`）与 Linux（`alvr_streamer_linux.tar.xz`）两个平台编译打包。
 - **客户端**：Android OpenXR APK（`alvr_client_android.apk`）。
+- **PC 软解接收端**：Windows（`pc-receiver-windows.zip`，mingw 交叉编译）与 Linux（`pc-receiver-linux.zip`）两个平台，含 FFmpeg 软解与 26 项单测。
 - **上传**：所有产物作为 Actions artifact 上传；推送 `v*` 标签时自动上传到对应 GitHub Release。
 
 也可在 Actions 页面手动触发。

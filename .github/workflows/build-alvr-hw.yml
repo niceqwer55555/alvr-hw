@@ -151,11 +151,60 @@ jobs:
           name: client-android
           path: ./build/alvr_client_android/alvr_client_android.apk
 
+  # ── PC 软解接收端：FFmpeg 纯软解，Windows(交叉编译) + Linux 原生 ──────────
+  # 参考 ALVR-HuaweiVR 的 hvr-alvr-win-sink：独立 crate，零上游依赖。
+  # 接收 ALVR H.264 流 → FFmpeg 管道软解 BGRA → SBS 输出到插在 PC 上的眼镜。
+  build-pc-receiver:
+    name: PC 软解接收端 (Windows/Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 安装交叉编译工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          # 根目录 rust-toolchain.toml 固定了 1.100，需给该工具链装 Windows target
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: 运行 PC 接收端单元测试
+        working-directory: ./pc-receiver
+        run: cargo test
+
+      - name: 编译 Windows 版 (x86_64-gnu)
+        working-directory: ./pc-receiver
+        run: |
+          set -e
+          cargo build --release --target x86_64-pc-windows-gnu
+          mkdir -p ../artifacts-pc/windows
+          cp target/x86_64-pc-windows-gnu/release/hvr-alvr-win-sink.exe ../artifacts-pc/windows/
+          # 随包带上配置模板与使用说明，方便直接运行
+          cp sink_config.json device_status.json README.md ../artifacts-pc/windows/
+
+      - name: 编译 Linux 版 (原生)
+        working-directory: ./pc-receiver
+        run: |
+          set -e
+          cargo build --release
+          mkdir -p ../artifacts-pc/linux
+          cp target/release/hvr-alvr-win-sink ../artifacts-pc/linux/
+          cp sink_config.json device_status.json README.md ../artifacts-pc/linux/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pc-receiver-windows
+          path: ./artifacts-pc/windows/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pc-receiver-linux
+          path: ./artifacts-pc/linux/*
+
   # ── 发布：推送 v* tag 时，把全部产物上传到对应 Release ────────────────────
   release:
     name: 上传产物到 Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [verify-dashboard, build-server-windows, build-server-linux, build-client-android]
+    needs: [verify-dashboard, build-server-windows, build-server-linux, build-client-android, build-pc-receiver]
     runs-on: ubuntu-latest
     permissions:
       contents: write
