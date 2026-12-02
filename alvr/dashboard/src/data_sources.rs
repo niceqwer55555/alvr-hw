@@ -36,8 +36,104 @@ fn get_local_session_source() -> ServerSessionManager {
     ServerSessionManager::new(Some(session_file_path))
 }
 
+// Windows: 检测本机是否为 Steam Deck。Valve 的机器 SystemProductName 通常为
+// "Steam Deck" / "Galileo" / "Jupiter"。Steam Deck 的 Windows 驱动没有硬件 H.264
+// 编码器，需要走 FFmpeg/x264 CPU 软编码（VideoEncoderSW）。
+#[cfg(target_os = "windows")]
+fn is_steam_deck() -> bool {
+    use std::{os::windows::process::CommandExt, process::Command};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation",
+            "/v",
+            "SystemProductName",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    ["steam deck", "galileo", "jupiter"]
+        .iter()
+        .any(|name| text.contains(name))
+}
+
+// 在 Steam Deck 上首次启动时一次性写入 CPU 软编码最优配置。用标记文件保证只做一次，
+// 之后用户可在设置页自由修改而不会被覆盖。
+#[cfg(target_os = "windows")]
+fn apply_steamdeck_cpu_encoding_once(session_manager: &mut ServerSessionManager) {
+    use alvr_packets::{PathValuePair, parse_path};
+    use std::fs;
+
+    let marker = crate::get_filesystem_layout()
+        .config_dir
+        .join("steamdeck_cpu_encoding_applied");
+    if marker.exists() || !is_steam_deck() {
+        return;
+    }
+
+    // 用与 Dashboard 设置页/外部脚本相同的 JSON 路径方式写入，避免依赖 settings-schema
+    // 的 *Default 包装类型；set_session_values 会自动保存并刷新内存中的 settings。
+    let pairs: Vec<PathValuePair> = [
+        (
+            "session_settings.video.encoder_config.software.force_software_encoding",
+            serde_json::json!(true),
+        ),
+        (
+            "session_settings.video.encoder_config.software.thread_count",
+            serde_json::json!(6u64),
+        ),
+        (
+            "session_settings.video.preferred_codec.variant",
+            serde_json::json!("H264"),
+        ),
+        (
+            "session_settings.video.transcoding_view_resolution.variant",
+            serde_json::json!("Scale"),
+        ),
+        (
+            "session_settings.video.transcoding_view_resolution.Scale",
+            serde_json::json!(0.6_f64),
+        ),
+        (
+            "session_settings.video.bitrate.mode.variant",
+            serde_json::json!("ConstantMbps"),
+        ),
+        (
+            "session_settings.video.bitrate.mode.ConstantMbps",
+            serde_json::json!(20u64),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(path, value)| {
+        Some(PathValuePair {
+            path: parse_path(path).ok()?,
+            value,
+        })
+    })
+    .collect();
+
+    match session_manager.set_session_values(pairs) {
+        Ok(()) => {
+            fs::write(&marker, "x264 CPU encoding applied for Steam Deck\n").ok();
+            info!("检测到 Steam Deck，已自动启用 x264 CPU 软编码（6 线程 / 0.6x / 20Mbps / H264）");
+        }
+        Err(e) => error!("Steam Deck CPU 编码自动配置失败: {e}"),
+    }
+}
+
 pub fn clean_session() {
     let mut session_manager = get_local_session_source();
+
+    #[cfg(target_os = "windows")]
+    apply_steamdeck_cpu_encoding_once(&mut session_manager);
 
     session_manager.clean_client_list();
 

@@ -34,18 +34,28 @@ $values = @(
 )
 
 if ($force) {
+    # 注意：当前 ALVR 的 session.json 对枚举使用带 variant 字段的表示，
+    # 因此要分别设置 variant 与对应分支，而不是替换整个枚举对象。
     $values += @(
+        @{
+            path  = New-AlvrPath @('session_settings', 'video', 'preferred_codec', 'variant')
+            value = 'H264'
+        },
+        @{
+            path  = New-AlvrPath @('session_settings', 'video', 'transcoding_view_resolution', 'variant')
+            value = 'Scale'
+        },
         @{
             path  = New-AlvrPath @('session_settings', 'video', 'transcoding_view_resolution', 'Scale')
             value = $Scale
         },
         @{
-            path  = New-AlvrPath @('session_settings', 'video', 'bitrate', 'mode', 'ConstantMbps')
-            value = [int64]$BitrateMbps
+            path  = New-AlvrPath @('session_settings', 'video', 'bitrate', 'mode', 'variant')
+            value = 'ConstantMbps'
         },
         @{
-            path  = New-AlvrPath @('session_settings', 'video', 'preferred_codec')
-            value = 'H264'
+            path  = New-AlvrPath @('session_settings', 'video', 'bitrate', 'mode', 'ConstantMbps')
+            value = [int64]$BitrateMbps
         }
     )
 }

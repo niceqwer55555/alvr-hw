@@ -104,7 +104,9 @@ AMF/NVENC 硬编无法工作，需改用 FFmpeg/x264 的 **CPU 软编码**推流
 
 - 本项目 CI 产出的 `server-windows.zip` 已用 `--gpl` 编译，**内置 x264 软编码后端**
   （`VideoEncoderSW`）并随包附带 `avcodec-*.dll`，下载即可用。
-- 一键开启：在 PowerShell 中运行（会写入 Dashboard 本地 API，随后在 Dashboard 点
+- **自动配置**：Dashboard 在 Steam Deck 上首次启动会自动启用 CPU 软编码（6 线程 /
+  0.6x / 20Mbps / H264），只做一次，之后你在设置页的修改不会被覆盖。
+- 手动调整参数：在 PowerShell 中运行（会写入 Dashboard 本地 API，随后在 Dashboard 点
   「Restart SteamVR」生效）：
 
   ```powershell

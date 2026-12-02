@@ -11,9 +11,16 @@ Steam Deck 在 Windows 下，Valve 的显卡驱动**不提供硬件 H.264 编码
    `server-windows.zip` 已编入 x264 后端并随包附带 `avcodec-*.dll`，直接用即可。
 2. 已安装并启动 ALVR Dashboard（它会同时启动 ALVR 服务端，HTTP API 监听 `127.0.0.1:8082`）。
 
-## 一键开启 CPU 推流
+## 自动配置（Steam Deck 上免脚本）
 
-在 PowerShell 中（用管理员权限启动 SteamVR 更稳）：
+新版本 Dashboard 在 Steam Deck 上**首次启动会自动启用 CPU 软编码**（6 线程 / 0.6x /
+20Mbps / H264），无需运行任何脚本。自动配置只做一次（标记文件
+`config/steamdeck_cpu_encoding_applied`），之后你在设置页的修改不会被覆盖。
+检测依据：Windows 系统型号 `SystemProductName` 含 `Steam Deck` / `Galileo` / `Jupiter`。
+
+## 手动开启 / 调整 CPU 推流
+
+如需改参数或在非自动识别的机器上启用，在 PowerShell 中运行：
 
 ```powershell
 cd <ALVR 安装目录>
