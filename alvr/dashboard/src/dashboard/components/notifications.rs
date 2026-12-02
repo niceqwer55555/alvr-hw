@@ -1,3 +1,4 @@
+use alvr_gui_common::i18n::tr;
 use alvr_common::{LogEntry, LogSeverity};
 use alvr_gui_common::theme::{self, log_colors};
 use alvr_session::Settings;
@@ -59,7 +60,7 @@ pub struct NotificationBar {
 impl NotificationBar {
     pub fn new() -> Self {
         Self {
-            message: NO_NOTIFICATIONS_MESSAGE.into(),
+            message: tr(NO_NOTIFICATIONS_MESSAGE),
             current_level: LogSeverity::Debug,
             receive_instant: Instant::now(),
             min_notification_level: LogSeverity::Debug,
@@ -75,7 +76,7 @@ impl NotificationBar {
             if self.tip_message.is_none() {
                 self.tip_message = NOTIFICATION_TIPS
                     .choose(&mut rand::rng())
-                    .map(|s| format!("Tip: {s}"));
+                    .map(|s| format!("{} {}", tr("Tip:"), tr(s)));
             }
         } else {
             self.tip_message = None;
@@ -109,7 +110,7 @@ impl NotificationBar {
             self.message = self
                 .tip_message
                 .clone()
-                .unwrap_or_else(|| NO_NOTIFICATIONS_MESSAGE.into());
+                .unwrap_or_else(|| tr(NO_NOTIFICATIONS_MESSAGE));
             self.current_level = LogSeverity::Debug;
         }
 
@@ -141,10 +142,10 @@ impl NotificationBar {
         bottom_bar.show(ui, |ui| {
             ui.with_layout(Layout::right_to_left(alignment), |ui| {
                 if !self.expanded {
-                    if ui.small_button("Expand").clicked() {
+                    if ui.small_button(tr("Expand")).clicked() {
                         self.expanded = true;
                     }
-                } else if ui.button("Reduce").clicked() {
+                } else if ui.button(tr("Reduce")).clicked() {
                     self.expanded = false;
                 }
                 ui.with_layout(Layout::left_to_right(alignment), |ui| {

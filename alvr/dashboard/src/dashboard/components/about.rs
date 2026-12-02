@@ -3,7 +3,7 @@ use alvr_gui_common::{i18n::tr, theme};
 use eframe::egui::{Frame, RichText, ScrollArea, Ui};
 
 pub fn about_tab_ui(ui: &mut Ui) {
-    ui.label(RichText::new(format!("ALVR streamer v{}", *ALVR_VERSION)).size(30.0));
+    ui.label(RichText::new(format!("{} v{}", tr("ALVR streamer"), *ALVR_VERSION)).size(30.0));
     ui.add_space(10.0);
     ui.hyperlink_to(tr("Visit us on GitHub"), "https://github.com/alvr-org/ALVR");
     ui.hyperlink_to(tr("Join us on Discord"), "https://discord.gg/ALVR");

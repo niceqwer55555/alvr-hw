@@ -1,3 +1,4 @@
+use alvr_gui_common::i18n::tr;
 use super::{INDENTATION_STEP, NestingInfo, SettingControl, reset};
 use crate::dashboard::components::{
     collapsible,
@@ -126,7 +127,7 @@ impl Control {
             }
 
             ui.label(" ");
-            if ui.button("Add element").clicked() {
+            if ui.button(tr("Add element")).clicked() {
                 let mut session_content =
                     session_fragment["content"].as_array_mut().unwrap().clone();
                 session_content.push(session_fragment["element"].clone());
