@@ -3,8 +3,9 @@
 //! 拓扑：高配 PC(ALVR server) ──局域网──> 低配 PC(本程序) ──回环──> SBS 渲染器 ──USB-C DP──> VR Glass
 //!
 //! 用法：
-//!   hvr-alvr-win-sink.exe                # 自动发现 PC 串流端
+//!   hvr-alvr-win-sink.exe                # 自动发现 PC 串流端（默认硬解优先，失败回退软解）
 //!   hvr-alvr-win-sink.exe --config cfg.json
+//!   hvr-alvr-win-sink.exe --hw-accel cuda   # 指定硬解后端（auto/cuda/vaapi/qsv/software...）
 //!   hvr-alvr-win-sink.exe --selftest     # 只跑协议自检，不连网络
 
 mod protocol;
@@ -14,7 +15,7 @@ mod render_bridge;
 mod status;
 
 use client::{run, ClientConfig, RunSummary};
-use decoder::{DecodeConfig, Decoder};
+use decoder::{DecodeConfig, Decoder, HwAccel};
 use protocol::Fov;
 use render_bridge::{FrameOutput, HandPoseInput, PoseInput};
 use std::fs;
@@ -118,6 +119,16 @@ fn load_config(path: &str) -> ClientConfig {
     cfg
 }
 
+/// 从配置文件读取解码后端策略（hw_accel 字段）；命令行参数优先。
+fn load_hw_accel(path: &str) -> HwAccel {
+    let Ok(text) = fs::read_to_string(path) else { return HwAccel::Auto; };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return HwAccel::Auto; };
+    match v["hw_accel"].as_str() {
+        Some(s) => HwAccel::parse(s),
+        None => HwAccel::Auto,
+    }
+}
+
 fn main() {
     tracing_subscriber::fmt().with_target(false).init();
 
@@ -137,6 +148,18 @@ fn main() {
         .map(|s| s.as_str())
         .unwrap_or("sink_config.json");
     let cfg = load_config(cfg_path);
+
+    // 解码后端优先级：--hw-accel 命令行 > HW_ACCEL 环境变量 > 配置文件 hw_accel > 默认 Auto
+    // 默认 Auto = 硬解优先、失败自动回退纯 CPU 软解。
+    let mut hw_accel = load_hw_accel(cfg_path);
+    if let Ok(v) = std::env::var("HW_ACCEL") {
+        hw_accel = HwAccel::parse(&v);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--hw-accel") {
+        if let Some(v) = args.get(pos + 1) {
+            hw_accel = HwAccel::parse(v);
+        }
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -188,7 +211,9 @@ fn main() {
     dec_cfg.fps = cfg.target_fps;
     dec_cfg.layout = cfg.stereo_layout;
     dec_cfg.ffmpeg = resolve_ffmpeg();
+    dec_cfg.hw_accel = hw_accel;
     eprintln!("[hvr-sink] ffmpeg: {}", dec_cfg.ffmpeg);
+    eprintln!("[hvr-sink] 解码后端策略: {:?}（硬解失败将自动回退 CPU 软解）", hw_accel);
     let layout = cfg.stereo_layout;
 
     // 帧输出：解码后的 BGRA 帧经 TCP 回环发给本地 SBS 渲染器

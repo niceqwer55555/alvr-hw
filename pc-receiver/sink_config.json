@@ -9,6 +9,7 @@
   "stream_port": 9944,
   "stream_protocol": "auto",
   "stereo_layout": "sbs",
+  "hw_accel": "auto",
   "fov": [
     [
       -0.829,
