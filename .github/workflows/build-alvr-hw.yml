@@ -65,7 +65,9 @@ jobs:
           RUST_BACKTRACE: 1
         run: |
           mkdir artifacts
-          cargo xtask build-streamer --platform windows --ci
+          # --gpl: 编入 FFmpeg/x264 CPU 软编码后端（VideoEncoderSW），并随包附带 avcodec-*.dll。
+          # Steam Deck Windows 的 Valve 驱动没有硬件 H.264 编码器，必须靠它做 CPU 推流。
+          cargo xtask build-streamer --platform windows --ci --gpl
           powershell -Command "Compress-Archive -Path .\build\alvr_streamer_windows\* -DestinationPath .\artifacts\alvr_streamer_windows.zip -Force"
 
       - uses: actions/upload-artifact@v7

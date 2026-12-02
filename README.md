@@ -97,12 +97,31 @@ hvr-alvr-win-sink --selftest  # 协议自检
 
 **运行时依赖**：需 `ffmpeg` 可执行文件（Windows 为 `ffmpeg.exe`，放同目录或加入 PATH；也可用 `FFMPEG` 环境变量指定）。详细 topology、配置、渲染器补丁见 `pc-receiver/docs/`。
 
+## Steam Deck Windows — CPU 软编码推流（x264）
+
+Steam Deck 在 Windows 下，Valve 显卡驱动**没有硬件 H.264 编码器**，ALVR 默认的
+AMF/NVENC 硬编无法工作，需改用 FFmpeg/x264 的 **CPU 软编码**推流。
+
+- 本项目 CI 产出的 `server-windows.zip` 已用 `--gpl` 编译，**内置 x264 软编码后端**
+  （`VideoEncoderSW`）并随包附带 `avcodec-*.dll`，下载即可用。
+- 一键开启：在 PowerShell 中运行（会写入 Dashboard 本地 API，随后在 Dashboard 点
+  「Restart SteamVR」生效）：
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\steamdeck\apply-cpu-encoding.ps1
+  ```
+
+  默认参数：`x264`，6 线程，串流分辨率 0.6x，20 Mbps，H.264。可用
+  `-Scale 0.8 -BitrateMbps 25 -Threads 8` 覆盖；`-Disable` 关闭软编码。
+- 验证：日志出现 `Try to use VideoEncoderSW` / `Initializing VideoEncoderSW` 即生效。
+- 详细说明见 `scripts/steamdeck/README.md`。
+
 ## GitHub Actions 自动编译与上传
 
 `.github/workflows/build-alvr-hw.yml` 在 push/PR 到 `main`、手动触发、或推送 `v*` 标签时运行：
 
 - **校验**：编译 Dashboard + 离线工具，运行游戏库单元测试。
-- **服务端**：Windows（`alvr_streamer_windows.zip`）与 Linux（`alvr_streamer_linux.tar.xz`）两个平台编译打包。
+- **服务端**：Windows（`alvr_streamer_windows.zip`，**带 `--gpl`，内置 x264 CPU 软编码**）与 Linux（`alvr_streamer_linux.tar.xz`）两个平台编译打包。
 - **客户端**：Android OpenXR APK（`alvr_client_android.apk`）。
 - **PC 软解接收端**：Windows（`pc-receiver-windows.zip`，mingw 交叉编译）与 Linux（`pc-receiver-linux.zip`）两个平台，含 FFmpeg 软解与 26 项单测。
 - **上传**：所有产物作为 Actions artifact 上传；推送 `v*` 标签时自动上传到对应 GitHub Release。

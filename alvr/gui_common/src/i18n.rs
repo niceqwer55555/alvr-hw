@@ -232,6 +232,7 @@ fn translate_to_chinese(text: &str) -> &str {
         "Fake Vive Trackers" => "模拟 Vive 追踪器",
         "Force HDR sRGB Correction" => "强制 HDR sRGB 校正",
         "Force software encoding" => "强制软件编码",
+        "Forces the encoder to use CPU instead of GPU" => "强制编码器使用 CPU 而非 GPU（Steam Deck Windows 无硬件 H.264 编码器时需要开启）",
         "Foveation offset" => "注视点偏移",
         "FPS reset threshold multiplier" => "帧率重置阈值倍数",
         "GPU" => "GPU",
