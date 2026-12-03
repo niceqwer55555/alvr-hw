@@ -16,7 +16,7 @@ use alvr_gui_common::{i18n::{self, Language, tr}, theme};
 use alvr_packets::{ClientConnectionsAction, PathValuePair};
 use alvr_session::SessionConfig;
 use eframe::egui::{
-    self, Align, CentralPanel, Direction, Frame, Layout, Margin, Panel, RichText, Ui,
+    self, Align, CentralPanel, Direction, Frame, Layout, Margin, Panel, RichText, ScrollArea, Ui,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -408,7 +408,14 @@ impl eframe::App for Dashboard {
                             }
                             #[cfg(not(target_arch = "wasm32"))]
                             Tab::GameLibrary => {
-                                self.game_library_tab.ui(ui);
+                                // 游戏库内容较长（Steam 设置 / SteamVR 设置 / 同步模式 /
+                                // 添加表单 / 游戏列表），主面板本身不带滚动，需在此套一层，
+                                // 否则下方内容无法滚动查看。
+                                ScrollArea::vertical()
+                                    .id_salt("game_library_tab_scroll")
+                                    .show(ui, |ui| {
+                                        self.game_library_tab.ui(ui);
+                                    });
                             }
                             Tab::Logs => self.logs_tab.ui(ui),
                             Tab::Debug => {

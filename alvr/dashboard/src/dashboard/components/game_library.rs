@@ -2,7 +2,7 @@
 
 use crate::game_library::{GameLibrary, SteamvrLaunchMode, SyncMode};
 use alvr_gui_common::{i18n::tr, theme};
-use eframe::egui::{self, Grid, Layout, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Grid, Layout, RichText, Ui};
 
 /// 表单当前是否处于编辑模式（Some(id) 表示正在编辑该游戏）。
 type EditingId = Option<String>;
@@ -325,34 +325,34 @@ impl GameLibraryTab {
         if games.is_empty() {
             ui.label(tr("No games added yet."));
         } else {
-            ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                for game in &games {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(theme::FRAME_PADDING)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&game.name).strong());
-                                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.button(tr("Remove")).clicked() {
-                                        self.confirm_remove = Some(game.id.clone());
-                                    }
-                                    if ui.button(tr("Edit")).clicked() {
-                                        self.name_input = game.name.clone();
-                                        self.exe_input = game.exe.clone();
-                                        self.args_input = game.args.clone();
-                                        self.icon_input = game.icon.clone();
-                                        self.cover_input = game.cover.clone();
-                                        self.editing = Some(game.id.clone());
-                                    }
-                                });
+            // 列表由标签页的外层 ScrollArea 统一滚动，此处不再嵌套局部滚动，
+            // 否则鼠标位于列表时会吞掉滚轮事件，导致其余内容滚不动。
+            for game in &games {
+                egui::Frame::group(ui.style())
+                    .inner_margin(theme::FRAME_PADDING)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&game.name).strong());
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(tr("Remove")).clicked() {
+                                    self.confirm_remove = Some(game.id.clone());
+                                }
+                                if ui.button(tr("Edit")).clicked() {
+                                    self.name_input = game.name.clone();
+                                    self.exe_input = game.exe.clone();
+                                    self.args_input = game.args.clone();
+                                    self.icon_input = game.icon.clone();
+                                    self.cover_input = game.cover.clone();
+                                    self.editing = Some(game.id.clone());
+                                }
                             });
-                            ui.label(RichText::new(&game.exe).size(11.0).weak());
-                            if !game.cover.is_empty() || !game.icon.is_empty() {
-                                ui.label(RichText::new(tr("Custom artwork set")).size(11.0).weak().italics());
-                            }
                         });
-                }
-            });
+                        ui.label(RichText::new(&game.exe).size(11.0).weak());
+                        if !game.cover.is_empty() || !game.icon.is_empty() {
+                            ui.label(RichText::new(tr("Custom artwork set")).size(11.0).weak().italics());
+                        }
+                    });
+            }
         }
 
         if let Some(status) = &self.status {
