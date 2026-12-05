@@ -80,6 +80,18 @@ actions = ["org.khronos.openxr.OpenXRRuntimeService"]
 [[package.metadata.android.queries.provider]]
 name = "org.khronos.openxr"
 authorities = "org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker"
+# Android 11+ package visibility: the OpenXR loader resolves the broker provider through a
+# content URI. An intent/provider <queries> entry alone is not enough - without an explicit
+# <package> entry the loader sees "Failed to find provider info" and ALVR panics with
+# ERROR_RUNTIME_UNAVAILABLE even though the broker is installed and has a runtime selected.
+[[package.metadata.android.queries.package]]
+name = "org.khronos.openxr.runtime_broker"
+[[package.metadata.android.queries.package]]
+name = "org.khronos.openxr.system_runtime_broker"
+[[package.metadata.android.queries.package]]
+name = "org.cv10.monado.out_of_process.launcher_preview"
+[[package.metadata.android.queries.package]]
+name = "org.freedesktop.monado.openxr_runtime.out_of_process"
 
 [package.metadata.android.application]
 debuggable = false
