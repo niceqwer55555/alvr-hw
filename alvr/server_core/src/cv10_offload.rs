@@ -18,6 +18,10 @@ use std::time::Duration;
 /// The hand poses are computed from the most recent camera frame, but ALVR stamps the whole
 /// tracking packet with the client's target time (`now + prediction offset`). Extrapolate the
 /// pose across that gap so the controllers share the head pose's timeline.
+///
+/// Frame/IMU timestamps come from the kit's own clock, not from the phone's monotonic clock, so
+/// the phone also streams the measured device-to-`nanoTime` offset. Without it the poses cannot
+/// be mapped onto ALVR's tracking timeline and are left untouched.
 const MAX_ALIGNMENT: Duration = Duration::from_millis(250);
 const MAX_LINEAR_SPEED: f32 = 5.0;
 const MAX_ANGULAR_SPEED: f32 = 15.0;
@@ -27,13 +31,21 @@ const MAX_ANGULAR_SPEED: f32 = 15.0;
 const VELOCITY_SMOOTHING: f32 = 0.35;
 
 /// Returns how far the pose has to be extrapolated to reach the tracking packet's timestamp.
-/// Both timestamps share the phone's monotonic clock; anything outside the plausible range is a
-/// clock mismatch or a stalled frame channel and must not be extrapolated.
-fn alignment_offset(timestamp: Duration, pose_ns: u64) -> Option<Duration> {
+/// The kit clock is mapped to the phone's monotonic clock with the offset reported by the phone;
+/// anything outside the plausible range is a stalled frame channel or a stale offset.
+fn alignment_offset(
+    timestamp: Duration,
+    pose_ns: u64,
+    clock_offset: Option<i64>,
+) -> Option<Duration> {
     if pose_ns == 0 {
         return None;
     }
-    let offset = timestamp.as_nanos().checked_sub(u128::from(pose_ns))?;
+    let pose_ns = i128::from(pose_ns) + i128::from(clock_offset?);
+    if pose_ns <= 0 {
+        return None;
+    }
+    let offset = timestamp.as_nanos().checked_sub(pose_ns as u128)?;
     if offset == 0 || offset > MAX_ALIGNMENT.as_nanos() {
         return None;
     }
@@ -59,8 +71,13 @@ fn clamp_velocity(linear: Vec3, angular: Vec3) -> (Vec3, Vec3) {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn align_hand_motion(motion: DeviceMotion, timestamp: Duration, pose_ns: u64) -> DeviceMotion {
-    match alignment_offset(timestamp, pose_ns) {
+fn align_hand_motion(
+    motion: DeviceMotion,
+    timestamp: Duration,
+    pose_ns: u64,
+    clock_offset: Option<i64>,
+) -> DeviceMotion {
+    match alignment_offset(timestamp, pose_ns, clock_offset) {
         Some(offset) => motion.predict(timestamp - offset, timestamp),
         None => motion,
     }
@@ -79,8 +96,14 @@ mod alignment_tests {
             angular_velocity: Vec3::new(0.0, std::f32::consts::FRAC_PI_2, 0.0),
         };
 
-        // 60 ms at 1 m/s and 90 deg/s.
-        let aligned = align_hand_motion(motion, Duration::from_nanos(1_060_000_000), 1_000_000_000);
+        // 60 ms at 1 m/s and 90 deg/s. The kit clock is 0.5 s, mapped to the phone clock by the
+        // 9.5 s offset the phone reports.
+        let aligned = align_hand_motion(
+            motion,
+            Duration::from_nanos(10_060_000_000),
+            500_000_000,
+            Some(9_500_000_000),
+        );
         assert!((aligned.pose.position.x - 0.06).abs() < 1e-4);
         let forward = aligned.pose.orientation * Vec3::X;
         assert!((forward.z + 0.0941).abs() < 1e-3);
@@ -90,15 +113,20 @@ mod alignment_tests {
     #[test]
     fn ignores_stalls_and_clock_mismatch() {
         let timestamp = Duration::from_secs(10);
+        let offset = Some(9_500_000_000);
+
         assert_eq!(
-            alignment_offset(timestamp, 9_960_000_000),
+            alignment_offset(timestamp, 460_000_000, offset),
             Some(Duration::from_millis(40))
         );
-        // A pose ahead of the packet means the clocks are not comparable.
-        assert!(alignment_offset(timestamp, 11_000_000_000).is_none());
-        // A frame older than the alignment window is stale, not just late.
-        assert!(alignment_offset(timestamp, 9_000_000_000).is_none());
-        assert!(alignment_offset(timestamp, 0).is_none());
+        // The mapped pose is ahead of the packet.
+        assert!(alignment_offset(timestamp, 1_000_000_000, offset).is_none());
+        // The mapped pose is older than the alignment window.
+        assert!(alignment_offset(timestamp, 0, offset).is_none());
+        // The phone has not reported its device-clock offset yet.
+        assert!(alignment_offset(timestamp, 460_000_000, None).is_none());
+        // The offset maps the kit clock to a non-positive client timestamp.
+        assert!(alignment_offset(timestamp, 100, Some(-100)).is_none());
     }
 
     #[test]
@@ -124,6 +152,7 @@ mod wire {
     pub const UDP_HELLO: u8 = 1;
     pub const UDP_HAND_IMU: u8 = 3;
     pub const UDP_BYE: u8 = 4;
+    pub const UDP_CLOCK: u8 = 5;
 
     pub const TCP_CONFIG: u8 = 1;
     pub const TCP_FRAME: u8 = 2;
@@ -215,6 +244,11 @@ mod wire {
         })
     }
 
+    /// Device-clock to `System.nanoTime()` offset, as measured by the phone.
+    pub fn clock_offset(payload: &[u8]) -> Option<i64> {
+        Some(i64::from_le_bytes(payload.try_into().ok()?))
+    }
+
     pub fn frame(payload: &[u8]) -> Option<Frame<'_>> {
         if payload.len() != FRAME_PAYLOAD_BYTES {
             return None;
@@ -261,6 +295,13 @@ mod wire {
             assert!(imu.right);
             assert_eq!(imu.ns, 1234);
             assert_eq!(imu.axes, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        }
+
+        #[test]
+        fn parses_clock_offset() {
+            let payload = 123_456_789_i64.to_le_bytes();
+            assert_eq!(clock_offset(&payload), Some(123_456_789));
+            assert!(clock_offset(&[0u8; 7]).is_none());
         }
 
         #[test]
@@ -396,6 +437,8 @@ mod imp {
     struct Shared {
         hands: [Option<Sample>; 2],
         last_packet: Option<Instant>,
+        /// `System.nanoTime() - kit device clock`, as reported by the phone.
+        clock_offset: Option<i64>,
     }
 
     struct Bridge {
@@ -567,6 +610,7 @@ mod imp {
             let shared = Arc::new(Mutex::new(Shared {
                 hands: [None, None],
                 last_packet: None,
+                clock_offset: None,
             }));
             let stop = Arc::new(AtomicBool::new(false));
 
@@ -591,8 +635,9 @@ mod imp {
             let workers = vec![
                 {
                     let state = state.clone();
+                    let shared = shared.clone();
                     let stop = stop.clone();
-                    thread::spawn(move || udp_loop(udp, state, stop))
+                    thread::spawn(move || udp_loop(udp, state, shared, stop))
                 },
                 {
                     let state = state.clone();
@@ -621,10 +666,13 @@ mod imp {
         }
 
         pub fn apply(&mut self, timestamp: Duration, motions: &mut Vec<(u64, DeviceMotion)>) {
-            let (packet_age, samples) = {
+            let (packet_age, samples, clock_offset) = {
                 let guard = self.shared.lock().unwrap();
-                let age = guard.last_packet.map(|instant| instant.elapsed());
-                (age, guard.hands)
+                (
+                    guard.last_packet.map(|instant| instant.elapsed()),
+                    guard.hands,
+                    guard.clock_offset,
+                )
             };
             match packet_age {
                 None => return,
@@ -633,19 +681,21 @@ mod imp {
             }
 
             if !self.clock_warning
+                && let Some(offset) = clock_offset
                 && let Some(pose_ns) = samples
                     .iter()
                     .flatten()
                     .map(|sample| sample.pose_ns)
                     .find(|&pose_ns| pose_ns != 0)
-                && timestamp.as_nanos() > u128::from(pose_ns) + Duration::from_secs(1).as_nanos()
             {
-                // A frame timestamp that is more than a second behind the tracking clock means
-                // the phone uses a different clock base; leave the poses untouched.
-                warn!(
-                    "CV10 offload: hand pose timestamps are not on the tracking clock, alignment disabled"
-                );
-                self.clock_warning = true;
+                let mapped = i128::from(pose_ns) + i128::from(offset);
+                if mapped > 0
+                    && timestamp.as_nanos() as i128
+                        > mapped + Duration::from_secs(1).as_nanos() as i128
+                {
+                    warn!("CV10 offload: hand pose clock offset looks stale, alignment disabled");
+                    self.clock_warning = true;
+                }
             }
 
             let ids = [*inp::HAND_LEFT_ID, *inp::HAND_RIGHT_ID];
@@ -668,6 +718,7 @@ mod imp {
                     },
                     timestamp,
                     sample.pose_ns,
+                    clock_offset,
                 );
                 match motions.iter_mut().find(|(id, _)| *id == ids[index]) {
                     Some((_, existing)) => *existing = motion,
@@ -793,7 +844,12 @@ mod imp {
         }
     }
 
-    fn udp_loop(socket: UdpSocket, state: Arc<State>, stop: Arc<AtomicBool>) {
+    fn udp_loop(
+        socket: UdpSocket,
+        state: Arc<State>,
+        shared: Arc<Mutex<Shared>>,
+        stop: Arc<AtomicBool>,
+    ) {
         let mut buffer = [0u8; 2048];
         let mut announced = false;
         while !stop.load(Ordering::Relaxed) {
@@ -815,6 +871,19 @@ mod imp {
                         continue;
                     };
                     state.push_imu(imu.right, imu.ns, &imu.axes);
+                }
+                wire::UDP_CLOCK => {
+                    let Some(offset) = wire::clock_offset(payload) else {
+                        continue;
+                    };
+                    let mut guard = shared.lock().unwrap();
+                    if guard.clock_offset.is_none() {
+                        info!(
+                            "CV10 offload: device clock offset {:.3} ms",
+                            offset as f64 / 1e6
+                        );
+                    }
+                    guard.clock_offset = Some(offset);
                 }
                 wire::UDP_BYE => announced = false,
                 _ => {}
