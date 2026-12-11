@@ -366,7 +366,11 @@ mod imp {
         time::Instant,
     };
 
-    const STALE_AFTER: Duration = Duration::from_millis(300);
+    // The OEM hand module is CPU-bound on hosts without the Huawei NPU: measured ~1.7 fps
+    // with the full 640x480 stereo pair. Keep PC poses authoritative between frames and let
+    // align_hand_motion() extrapolate from the last pose/velocity instead of falling back to
+    // the phone every ~600 ms.
+    const STALE_AFTER: Duration = Duration::from_millis(1200);
     const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
     #[repr(C)]
