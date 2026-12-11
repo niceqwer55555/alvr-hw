@@ -12,8 +12,107 @@
 //
 // The head pose is intentionally left untouched: the phone keeps running the 6DoF kit SLAM.
 
-use alvr_common::DeviceMotion;
+use alvr_common::{DeviceMotion, glam::Vec3};
 use std::time::Duration;
+
+/// The hand poses are computed from the most recent camera frame, but ALVR stamps the whole
+/// tracking packet with the client's target time (`now + prediction offset`). Extrapolate the
+/// pose across that gap so the controllers share the head pose's timeline.
+const MAX_ALIGNMENT: Duration = Duration::from_millis(250);
+const MAX_LINEAR_SPEED: f32 = 5.0;
+const MAX_ANGULAR_SPEED: f32 = 15.0;
+// Exponential smoothing of the finite-difference velocity, to avoid amplifying per-frame noise
+// when the pose is extrapolated over up to a quarter of a second.
+#[cfg_attr(not(windows), allow(dead_code))]
+const VELOCITY_SMOOTHING: f32 = 0.35;
+
+/// Returns how far the pose has to be extrapolated to reach the tracking packet's timestamp.
+/// Both timestamps share the phone's monotonic clock; anything outside the plausible range is a
+/// clock mismatch or a stalled frame channel and must not be extrapolated.
+fn alignment_offset(timestamp: Duration, pose_ns: u64) -> Option<Duration> {
+    if pose_ns == 0 {
+        return None;
+    }
+    let offset = timestamp.as_nanos().checked_sub(u128::from(pose_ns))?;
+    if offset == 0 || offset > MAX_ALIGNMENT.as_nanos() {
+        return None;
+    }
+    Some(Duration::from_nanos(offset as u64))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn clamp_velocity(linear: Vec3, angular: Vec3) -> (Vec3, Vec3) {
+    let linear_length = linear.length();
+    let angular_length = angular.length();
+    (
+        if linear_length > MAX_LINEAR_SPEED {
+            linear * (MAX_LINEAR_SPEED / linear_length)
+        } else {
+            linear
+        },
+        if angular_length > MAX_ANGULAR_SPEED {
+            angular * (MAX_ANGULAR_SPEED / angular_length)
+        } else {
+            angular
+        },
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn align_hand_motion(motion: DeviceMotion, timestamp: Duration, pose_ns: u64) -> DeviceMotion {
+    match alignment_offset(timestamp, pose_ns) {
+        Some(offset) => motion.predict(timestamp - offset, timestamp),
+        None => motion,
+    }
+}
+
+#[cfg(test)]
+mod alignment_tests {
+    use super::*;
+    use alvr_common::Pose;
+
+    #[test]
+    fn extrapolates_pose_to_packet_time() {
+        let motion = DeviceMotion {
+            pose: Pose::IDENTITY,
+            linear_velocity: Vec3::new(1.0, 0.0, 0.0),
+            angular_velocity: Vec3::new(0.0, std::f32::consts::FRAC_PI_2, 0.0),
+        };
+
+        // 60 ms at 1 m/s and 90 deg/s.
+        let aligned = align_hand_motion(motion, Duration::from_nanos(1_060_000_000), 1_000_000_000);
+        assert!((aligned.pose.position.x - 0.06).abs() < 1e-4);
+        let forward = aligned.pose.orientation * Vec3::X;
+        assert!((forward.z + 0.0941).abs() < 1e-3);
+        assert_eq!(aligned.linear_velocity, motion.linear_velocity);
+    }
+
+    #[test]
+    fn ignores_stalls_and_clock_mismatch() {
+        let timestamp = Duration::from_secs(10);
+        assert_eq!(
+            alignment_offset(timestamp, 9_960_000_000),
+            Some(Duration::from_millis(40))
+        );
+        // A pose ahead of the packet means the clocks are not comparable.
+        assert!(alignment_offset(timestamp, 11_000_000_000).is_none());
+        // A frame older than the alignment window is stale, not just late.
+        assert!(alignment_offset(timestamp, 9_000_000_000).is_none());
+        assert!(alignment_offset(timestamp, 0).is_none());
+    }
+
+    #[test]
+    fn clamps_implausible_velocity() {
+        let (linear, angular) =
+            clamp_velocity(Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 1000.0, 0.0));
+        assert!((linear.length() - MAX_LINEAR_SPEED).abs() < 1e-4);
+        assert!((angular.length() - MAX_ANGULAR_SPEED).abs() < 1e-4);
+
+        let (linear, angular) = clamp_velocity(Vec3::ZERO, Vec3::ZERO);
+        assert_eq!(linear, Vec3::ZERO);
+        assert_eq!(angular, Vec3::ZERO);
+    }
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wire {
@@ -211,11 +310,7 @@ mod wire {
 mod imp {
     use super::wire::{self, FRAME_PAYLOAD_BYTES, HAND_CONFIG_BYTES, TCP_HEADER_BYTES};
     use super::*;
-    use alvr_common::{
-        Pose,
-        glam::{Quat, Vec3},
-        info, inputs as inp, warn,
-    };
+    use alvr_common::{Pose, glam::Quat, info, inputs as inp, warn};
     use std::{
         ffi::{CStr, CString, c_void},
         fs,
@@ -400,7 +495,9 @@ mod imp {
         stop: Arc<AtomicBool>,
         workers: Vec<thread::JoinHandle<()>>,
         previous: [Option<(Vec3, Quat, u64)>; 2],
+        velocity: [Option<(Vec3, Vec3)>; 2],
         last_pose_ns: [u64; 2],
+        clock_warning: bool,
     }
 
     impl Cv10Offload {
@@ -517,11 +614,13 @@ mod imp {
                 stop,
                 workers,
                 previous: [None, None],
+                velocity: [None, None],
                 last_pose_ns: [0, 0],
+                clock_warning: false,
             })
         }
 
-        pub fn apply(&mut self, _timestamp: Duration, motions: &mut Vec<(u64, DeviceMotion)>) {
+        pub fn apply(&mut self, timestamp: Duration, motions: &mut Vec<(u64, DeviceMotion)>) {
             let (packet_age, samples) = {
                 let guard = self.shared.lock().unwrap();
                 let age = guard.last_packet.map(|instant| instant.elapsed());
@@ -533,6 +632,22 @@ mod imp {
                 _ => {}
             }
 
+            if !self.clock_warning
+                && let Some(pose_ns) = samples
+                    .iter()
+                    .flatten()
+                    .map(|sample| sample.pose_ns)
+                    .find(|&pose_ns| pose_ns != 0)
+                && timestamp.as_nanos() > u128::from(pose_ns) + Duration::from_secs(1).as_nanos()
+            {
+                // A frame timestamp that is more than a second behind the tracking clock means
+                // the phone uses a different clock base; leave the poses untouched.
+                warn!(
+                    "CV10 offload: hand pose timestamps are not on the tracking clock, alignment disabled"
+                );
+                self.clock_warning = true;
+            }
+
             let ids = [*inp::HAND_LEFT_ID, *inp::HAND_RIGHT_ID];
             for (index, sample) in samples.iter().enumerate() {
                 let Some(sample) = sample else { continue };
@@ -540,14 +655,20 @@ mod imp {
                     continue;
                 }
                 let (linear_velocity, angular_velocity) = self.velocities(index, sample);
-                let motion = DeviceMotion {
-                    pose: Pose {
-                        orientation: sample.orientation,
-                        position: sample.position,
+                let (linear_velocity, angular_velocity) =
+                    clamp_velocity(linear_velocity, angular_velocity);
+                let motion = align_hand_motion(
+                    DeviceMotion {
+                        pose: Pose {
+                            orientation: sample.orientation,
+                            position: sample.position,
+                        },
+                        linear_velocity,
+                        angular_velocity,
                     },
-                    linear_velocity,
-                    angular_velocity,
-                };
+                    timestamp,
+                    sample.pose_ns,
+                );
                 match motions.iter_mut().find(|(id, _)| *id == ids[index]) {
                     Some((_, existing)) => *existing = motion,
                     None => motions.push((ids[index], motion)),
@@ -556,24 +677,41 @@ mod imp {
         }
 
         fn velocities(&mut self, index: usize, sample: &Sample) -> (Vec3, Vec3) {
+            if self.last_pose_ns[index] == sample.pose_ns {
+                return self.velocity[index].unwrap_or((Vec3::ZERO, Vec3::ZERO));
+            }
+
             let mut linear = Vec3::ZERO;
             let mut angular = Vec3::ZERO;
-            if self.last_pose_ns[index] != 0 && sample.pose_ns > self.last_pose_ns[index] {
-                if let Some((position, orientation, ns)) = self.previous[index] {
-                    let dt = (sample.pose_ns - ns) as f32 * 1e-9;
-                    if dt > 1e-4 && dt < 0.5 {
-                        linear = (sample.position - position) / dt;
-                        let delta = sample.orientation * orientation.conjugate();
-                        let signed = if delta.w < 0.0 { -delta } else { delta };
-                        angular = Vec3::new(signed.x, signed.y, signed.z) * (2.0 / dt);
-                    }
+            let mut continuous = false;
+            if let Some((position, orientation, ns)) = self.previous[index]
+                && sample.pose_ns > ns
+            {
+                let interval = (sample.pose_ns - ns) as f32 * 1e-9;
+                if interval > 1e-4 && interval < 0.5 {
+                    linear = (sample.position - position) / interval;
+                    let delta = sample.orientation * orientation.conjugate();
+                    let signed = if delta.w < 0.0 { -delta } else { delta };
+                    angular = Vec3::new(signed.x, signed.y, signed.z) * (2.0 / interval);
+                    continuous = true;
                 }
             }
-            if self.last_pose_ns[index] != sample.pose_ns {
-                self.last_pose_ns[index] = sample.pose_ns;
-                self.previous[index] = Some((sample.position, sample.orientation, sample.pose_ns));
-            }
-            (linear, angular)
+
+            // Reacquisitions and tracking glitches must not be blended into the running estimate.
+            let teleport = linear.length() > MAX_LINEAR_SPEED * 2.0
+                || angular.length() > MAX_ANGULAR_SPEED * 2.0;
+            let smoothed = match self.velocity[index] {
+                Some((last_linear, last_angular)) if continuous && !teleport => (
+                    last_linear.lerp(linear, VELOCITY_SMOOTHING),
+                    last_angular.lerp(angular, VELOCITY_SMOOTHING),
+                ),
+                _ => (linear, angular),
+            };
+
+            self.velocity[index] = Some(smoothed);
+            self.previous[index] = Some((sample.position, sample.orientation, sample.pose_ns));
+            self.last_pose_ns[index] = sample.pose_ns;
+            smoothed
         }
     }
 
@@ -794,9 +932,15 @@ mod imp {
                 continue;
             };
             let mut guard = shared.lock().unwrap();
+            // Poses are refreshed with every camera frame. Only a new frame counts as fresh
+            // data, so a stalled frame channel falls back to the phone's poses instead of
+            // freezing (or extrapolating) the last PC result.
+            let advanced = guard.hands[0].is_none_or(|previous| previous.pose_ns != left.pose_ns);
             guard.hands[0] = Some(sample(left));
             guard.hands[1] = Some(sample(right));
-            guard.last_packet = Some(Instant::now());
+            if advanced {
+                guard.last_packet = Some(Instant::now());
+            }
         }
     }
 
