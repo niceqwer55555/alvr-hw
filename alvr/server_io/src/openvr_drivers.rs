@@ -7,7 +7,7 @@ use serde_json as json;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub fn get_registered_drivers() -> Result<Vec<PathBuf>> {
@@ -39,6 +39,25 @@ pub fn driver_registration(driver_paths: &[PathBuf], register: bool) -> Result<(
         openvrpaths::to_openvr_paths(paths.into_iter().collect::<Vec<_>>().as_slice());
 
     openvrpaths::save_openvr_paths_json(&openvr_paths_json)
+}
+
+/// Register `driver_root` as the only ALVR driver visible to SteamVR.
+///
+/// SteamVR loads every registered driver whose manifest name is `alvr_server`. If an old
+/// installation is still registered, its incompatible DLL can fail with
+/// `VRInitError_Init_InterfaceNotFound(105)` and be skipped, while the current driver may not
+/// show up in the SteamVR add-ons list at all. Unregistering stale ALVR paths first avoids
+/// that conflict.
+pub fn register_alvr_driver(driver_root: &Path) -> Result<()> {
+    let stale_alvr_dirs = get_registered_drivers()?
+        .into_iter()
+        .filter(|path| {
+            path != driver_root && path.to_string_lossy().to_lowercase().contains("alvr")
+        })
+        .collect::<Vec<_>>();
+
+    driver_registration(&stale_alvr_dirs, false)?;
+    driver_registration(&[driver_root.to_owned()], true)
 }
 
 pub fn get_driver_dir_from_registered() -> Result<PathBuf> {

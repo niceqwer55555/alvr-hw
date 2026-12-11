@@ -16,6 +16,7 @@
 /// SteamVR 原生 VRMANIFEST 同步（不依赖 Steam 客户端的「非 Steam 游戏」）。
 pub mod steamvr_manifest;
 
+use alvr_filesystem as afs;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -229,12 +230,34 @@ impl GameLibrary {
         self.steamvr_launch_mode = mode;
     }
 
+    /// 启动 SteamVR 前，把当前安装的 ALVR 驱动注册为 OpenVR 外部驱动，并注销其它 ALVR 安装
+    /// 残留的注册项。SteamVR 的设置 -> 加载项列表只列出已注册且能成功加载的驱动；游戏库里的
+    /// 「启动 SteamVR」不经过 Dashboard 的启动器，因此需要在这里做同样的注册。
+    fn register_current_alvr_driver() -> Result<(), String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("无法定位当前程序路径，注册 ALVR 驱动失败：{e}"))?;
+        let layout = afs::filesystem_layout_from_dashboard_exe(&exe)
+            .ok_or_else(|| "无法从当前程序路径推导 ALVR 安装目录".to_string())?;
+        let manifest = layout.openvr_driver_manifest();
+        if !manifest.is_file() {
+            return Err(format!(
+                "未找到 ALVR OpenVR 驱动清单 {}，SteamVR 加载项中将无法显示 ALVR",
+                manifest.display()
+            ));
+        }
+
+        alvr_server_io::register_alvr_driver(&layout.openvr_driver_root_dir)
+            .map_err(|e| format!("注册 ALVR OpenVR 驱动失败：{e}"))
+    }
+
     /// 启动 SteamVR，返回实际用于启动的可执行文件（Steam 客户端或自定义 SteamVR 客户端）。
     /// 行为由 steamvr_launch_mode 决定：
     /// - steam  ：通过 Steam 客户端（steam://rungameid/250820）启动
     /// - custom ：直接启动自定义/自动检测到的 SteamVR 可执行客户端
     /// - auto   ：自定义客户端 → Steam 客户端 → 自动检测客户端（依次回退）
     pub fn launch_steamvr(&self) -> Result<PathBuf, String> {
+        Self::register_current_alvr_driver()?;
+
         match self.steamvr_launch_mode {
             SteamvrLaunchMode::ViaSteam => self.launch_via_steam(),
             SteamvrLaunchMode::CustomClient => self.launch_custom_client(),

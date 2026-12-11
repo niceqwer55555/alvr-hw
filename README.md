@@ -64,6 +64,8 @@ $BIN launch                     # 按已保存的方式启动
 
 两种启动方式都兼容本项目的游戏库（`native`/`steam`/`both` 同步模式）：无论由 Steam 还是直接由 SteamVR 启动，游戏都会出现在 SteamVR 库中。Dashboard 的「SteamVR 设置」区也提供启动方式单选。
 
+> 无论用 Dashboard 的游戏库「Launch SteamVR」按钮还是 `alvr-steam-tool launch`，启动前都会把当前安装的 ALVR 驱动写入 `openvrpaths.vrpath` 的 `external_drivers`，并注销其它目录残留的旧 ALVR 驱动。SteamVR 的「设置 → 加载项」只显示已注册且能加载的驱动；如果之前从别处启动 SteamVR 看不到 ALVR，通常是旧驱动残留注册项导致加载失败，重启一次 Dashboard/CLI 启动即可自动清理。
+
 ## 本地编译
 
 一键脚本 `scripts/build.sh`（支持离线编译）：

@@ -139,17 +139,11 @@ impl Launcher {
 
         let alvr_driver_dir = crate::get_filesystem_layout().openvr_driver_root_dir;
 
-        // Make sure to unregister any other ALVR driver because it would cause a socket conflict
-        let other_alvr_dirs = alvr_server_io::get_registered_drivers()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|path| {
-                path.to_string_lossy().to_lowercase().contains("alvr") && *path != alvr_driver_dir
-            })
-            .collect::<Vec<_>>();
-        alvr_server_io::driver_registration(&other_alvr_dirs, false).ok();
-
-        alvr_server_io::driver_registration(&[alvr_driver_dir], true).ok();
+        // Register this installation as the sole ALVR driver. Stale ALVR paths from other
+        // installations would otherwise conflict with it and break the SteamVR add-ons list.
+        if let Err(err) = alvr_server_io::register_alvr_driver(&alvr_driver_dir) {
+            warn!("Failed to register ALVR driver: {err:?}");
+        }
 
         if let Err(err) = unblock_alvr_driver() {
             warn!("Failed to unblock ALVR driver: {:?}", err);
