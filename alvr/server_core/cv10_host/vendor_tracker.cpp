@@ -108,9 +108,9 @@ void VendorTracker::push_frame(uint64_t ns, uint32_t frame_number, uint32_t expo
     auto *stereo = new HandStereo(ns, frame_number, int(exposure_us), pose, nullptr, a_frame);
     std::memcpy(stereo->pixels[0], camera0, image_bytes);
     std::memcpy(stereo->pixels[1], camera1, image_bytes);
-    if (impl_->session.push_stereo(stereo) < 0) {
-        delete stereo;
-    }
+    // HandSession::push_stereo() always releases the PacketOwner, including on failure.
+    // Deleting here as well would be a double free.
+    impl_->session.push_stereo(stereo);
 }
 
 bool VendorTracker::poll(uint64_t ns, VendorPose &left, VendorPose &right)
