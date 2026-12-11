@@ -407,6 +407,7 @@ dependencies = [
  "alvr_sockets",
  "ash",
  "axum",
+ "cc",
  "chrono",
  "fern",
  "flume",

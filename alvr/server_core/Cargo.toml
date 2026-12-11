@@ -11,6 +11,9 @@ crate-type = ["rlib", "cdylib"]
 [features]
 trace-performance = ["profiling/profile-with-tracy"]
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 alvr_adb.workspace = true
 alvr_audio.workspace = true
