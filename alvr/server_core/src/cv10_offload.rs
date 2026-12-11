@@ -897,6 +897,7 @@ mod imp {
             return;
         }
         let mut stream: Option<TcpStream> = None;
+        let mut raw_frames = false;
         while !stop.load(Ordering::Relaxed) {
             if stream.is_none() {
                 match listener.accept() {
@@ -907,6 +908,7 @@ mod imp {
                             .ok();
                         socket.set_nodelay(true).ok();
                         info!("CV10 offload: frame channel connected from {peer}");
+                        raw_frames = false;
                         stream = Some(socket);
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -923,23 +925,44 @@ mod imp {
             let Some(socket) = stream.as_mut() else {
                 continue;
             };
-            let mut header = [0u8; TCP_HEADER_BYTES];
-            if !read_exact(socket, &mut header, &stop) {
-                info!("CV10 offload: frame channel closed");
-                stream = None;
-                continue;
-            }
-            let Some((kind, length)) = wire::tcp_header(&header) else {
-                warn!("CV10 offload: bad TCP header, dropping connection");
-                stream = None;
-                continue;
+            let (kind, payload) = if raw_frames {
+                let mut payload = vec![0u8; FRAME_PAYLOAD_BYTES];
+                if !read_exact(socket, &mut payload, &stop) {
+                    stream = None;
+                    continue;
+                }
+                (wire::TCP_FRAME, payload)
+            } else {
+                let mut header = [0u8; TCP_HEADER_BYTES];
+                if !read_exact(socket, &mut header, &stop) {
+                    info!("CV10 offload: frame channel closed");
+                    stream = None;
+                    continue;
+                }
+                if let Some((kind, length)) = wire::tcp_header(&header) {
+                    let mut payload = vec![0u8; length];
+                    if !read_exact(socket, &mut payload, &stop) {
+                        stream = None;
+                        continue;
+                    }
+                    (kind, payload)
+                } else {
+                    // Older streamers send the frame payload without the 12-byte message
+                    // header. The first 12 bytes already belong to that frame.
+                    let mut payload = vec![0u8; FRAME_PAYLOAD_BYTES];
+                    payload[..TCP_HEADER_BYTES].copy_from_slice(&header);
+                    if !read_exact(socket, &mut payload[TCP_HEADER_BYTES..], &stop) {
+                        stream = None;
+                        continue;
+                    }
+                    warn!(
+                        "CV10 offload: unframed frame detected, using legacy compatibility mode"
+                    );
+                    raw_frames = true;
+                    (wire::TCP_FRAME, payload)
+                }
             };
             if kind == wire::TCP_BYE {
-                stream = None;
-                continue;
-            }
-            let mut payload = vec![0u8; length];
-            if !read_exact(socket, &mut payload, &stop) {
                 stream = None;
                 continue;
             }
