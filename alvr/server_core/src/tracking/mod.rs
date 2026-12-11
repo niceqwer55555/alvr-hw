@@ -322,6 +322,9 @@ pub fn tracking_loop(
         .into_option()
         .and_then(|config| VMCSink::new(config).ok());
 
+    // Optional: replace controller poses with values computed on the PC from raw kit data.
+    let mut cv10_offload = crate::cv10_offload::Cv10Offload::from_env();
+
     while is_streaming() {
         let data = match tracking_receiver.recv(STREAMING_RECV_TIMEOUT) {
             Ok(tracking) => tracking,
@@ -366,6 +369,10 @@ pub fn tracking_loop(
                 tracking
                     .device_motions
                     .extend_from_slice(&body::extract_default_trackers(skeleton));
+            }
+
+            if let Some(offload) = &mut cv10_offload {
+                offload.apply(timestamp, &mut tracking.device_motions);
             }
 
             device_motion_keys = tracking
