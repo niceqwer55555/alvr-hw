@@ -22,7 +22,7 @@ use std::time::Duration;
 /// Frame/IMU timestamps come from the kit's own clock, not from the phone's monotonic clock, so
 /// the phone also streams the measured device-to-`nanoTime` offset. Without it the poses cannot
 /// be mapped onto ALVR's tracking timeline and are left untouched.
-const MAX_ALIGNMENT: Duration = Duration::from_millis(250);
+const MAX_ALIGNMENT: Duration = Duration::from_millis(600);
 const MAX_LINEAR_SPEED: f32 = 5.0;
 const MAX_ANGULAR_SPEED: f32 = 15.0;
 // Exponential smoothing of the finite-difference velocity, to avoid amplifying per-frame noise
